@@ -113,6 +113,7 @@ test('FragOps Mod profile uses an isolated mod folder and managed Last Patrol ho
   assert.match(runner, /if\(\$p\.Shim\)\{\$p\.Shim\}else\{\$p\.Mod\}/);
   assert.match(managed, /if\(\$ServerId -eq 'fragops' -and -not \$server\.mod/);
   assert.match(managed, /\?MinPlayers=/);
+  assert.match(managed, /\$url = '\{0\}\?game=\{1\}\?TimeLimit=\{2\}' -f \$map,\$game,\$minutes/);
   assert.match(legacy, /if\(\$definition -and -not \$definition\.mod\)/);
   assert.match(legacy, /Start-UT2004ManagedServer\.ps1'\) -ServerId 'fragops'/);
 });

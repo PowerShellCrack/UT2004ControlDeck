@@ -25,7 +25,7 @@ if (-not (Test-Path -LiteralPath $ini)) { throw "Server INI not found: $ini" }
 $launchHelper=Join-Path $system 'Get-UT2004ServerLaunch.ps1'
 $launch=if(Test-Path -LiteralPath $launchHelper){& $launchHelper -ServerId $ServerId}else{$null}
 if($launch){$map=$launch.map;$game=$launch.game;if($launch.mod){$server.mod=$launch.mod};if($launch.ini){$ini=$launch.ini}}
-$url = "$map?game=$game?TimeLimit=$minutes"
+$url = '{0}?game={1}?TimeLimit={2}' -f $map,$game,$minutes
 if ($server.options) { $url += '?' + $server.options.TrimStart('?') }
 $botHelper=Join-Path $system 'Get-UT2004Bots.ps1'
 if($ServerId -eq 'fragops' -and -not $server.mod -and (Test-Path -LiteralPath $botHelper)){
