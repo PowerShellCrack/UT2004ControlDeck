@@ -1,0 +1,52 @@
+{
+  "host": "127.0.0.1",
+  "port": 8877,
+  "systemDir": "D:\\Games\\UT2004\\System",
+  "profileScript": "Set-UT2004ModProfile.ps1",
+  "profileStateFile": "UT2004-ModProfile.txt",
+  "modTaskLog": "UT2004-Mod-task.log",
+  "modRestartMarker": "UT2004-ModRestart.flag",
+  "modTask": "UT2004 Mod Server",
+  "mutatorScript": "Set-UT2004Mutators.ps1",
+  "branding": {
+    "title": "UT2004 Control Deck",
+    "name": "TRICKY",
+    "suffix": "'S",
+    "subtitle": "UT2004 / CONTROL DECK",
+    "eyebrow": "SERVER OPERATIONS // LIANDRI NETWORK",
+    "headingPrefix": "UT2004",
+    "heading": "CONTROL",
+    "headingAccent": "DECK",
+    "tagline": "Cold drinks. Hot barrels. Bring better aim.",
+    "footer": "UT2004 // TRICKY'S NETWORK"
+  },
+  "servers": [
+    {
+      "id": "private",
+      "task": "UT2004 Private Server",
+      "title": "Tricky's Firepit",
+      "port": 7777,
+      "query": 7778,
+      "description": "Private crew / password protected",
+      "webAdminUrl": "http://127.0.0.1:8080/ServerAdmin/"
+    },
+    {
+      "id": "mod",
+      "task": "UT2004 Mod Server",
+      "title": "Tricky's Motor Pool",
+      "port": 7779,
+      "query": 7780,
+      "description": "Public / switchable profiles",
+      "webAdminUrl": "http://127.0.0.1:8081/ServerAdmin/"
+    },
+    {
+      "id": "fragops",
+      "task": "UT2004 FragOps Server",
+      "title": "Tricky's Last Patrol",
+      "port": 7781,
+      "query": 7782,
+      "description": "FragOps / separate mod client",
+      "webAdminUrl": "http://127.0.0.1:8082/ServerAdmin/"
+    }
+  ]
+}

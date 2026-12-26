@@ -1,0 +1,90 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="UT2004 Control Deck Installer" Width="850" Height="690" MinWidth="760" MinHeight="620"
+        WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="CanMinimize" Background="#080d15" Foreground="#edf5ff" FontFamily="Segoe UI" FontSize="14">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Panel" Color="#111b29"/><SolidColorBrush x:Key="Line" Color="#25364b"/><SolidColorBrush x:Key="Muted" Color="#8296ad"/>
+    <SolidColorBrush x:Key="Cyan" Color="#53e5ff"/><SolidColorBrush x:Key="Orange" Color="#ff673d"/><SolidColorBrush x:Key="White" Color="#edf5ff"/>
+    <Style TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource White}"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
+    <Style TargetType="TextBox"><Setter Property="Background" Value="#142235"/><Setter Property="Foreground" Value="{StaticResource White}"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="Padding" Value="8"/><Setter Property="MinHeight" Value="32"/></Style>
+    <Style TargetType="PasswordBox"><Setter Property="Background" Value="#142235"/><Setter Property="Foreground" Value="{StaticResource White}"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="Padding" Value="8"/></Style>
+    <Style TargetType="CheckBox"><Setter Property="Foreground" Value="{StaticResource White}"/><Setter Property="Margin" Value="0,5,0,5"/></Style>
+    <Style TargetType="ComboBox"><Setter Property="Background" Value="#142235"/><Setter Property="Foreground" Value="#080d15"/><Setter Property="MinHeight" Value="32"/></Style>
+    <Style TargetType="ListBox"><Setter Property="Background" Value="#142235"/><Setter Property="Foreground" Value="{StaticResource White}"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/></Style>
+    <Style TargetType="Button"><Setter Property="Background" Value="#142235"/><Setter Property="Foreground" Value="{StaticResource White}"/><Setter Property="BorderBrush" Value="#344861"/><Setter Property="Padding" Value="14,8"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="Margin" Value="0,0,8,0"/></Style>
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="{StaticResource Orange}"/><Setter Property="Foreground" Value="#080d15"/><Setter Property="BorderBrush" Value="{StaticResource Orange}"/></Style>
+  </Window.Resources>
+  <Grid Margin="24">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Border x:Name="TitleBar" Background="#111b29" BorderBrush="#25364b" BorderThickness="1" Padding="18">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top"><Button x:Name="BtnMinimize" Content="&#x2014;" MinWidth="34" Padding="8,2"/><Button x:Name="BtnClose" Content="X" MinWidth="34" Padding="8,2" Margin="0"/></StackPanel>
+        <StackPanel><TextBlock FontSize="28" FontWeight="Black"><Run Foreground="#53e5ff">UT2004</Run><Run> CONTROL </Run><Run Foreground="#ff673d">DECK</Run></TextBlock><TextBlock Foreground="#8296ad" Margin="0,6,0,0">INSTALLER / SERVER OPERATIONS // LIANDRI NETWORK</TextBlock></StackPanel>
+      </DockPanel>
+    </Border>
+    <Border Grid.Row="1" Background="#0e1724" BorderBrush="#25364b" BorderThickness="1" Margin="0,16,0,16" Padding="20">
+      <Grid>
+        <StackPanel x:Name="PageWelcome">
+          <TextBlock FontSize="23" FontWeight="Bold">WELCOME</TextBlock>
+          <TextBlock Foreground="#8296ad" Margin="0,10,0,18">Install the dashboard, copy management scripts, and create the Windows scheduled tasks you select. The web dashboard keeps its own discovery and rescan tools.</TextBlock>
+          <TextBlock FontWeight="Bold" Foreground="#53e5ff">PREREQUISITES</TextBlock>
+          <TextBlock Foreground="#8296ad" Margin="0,6,0,8">Windows PowerShell 5.1, UT2004 with UCC.exe, Task Scheduler access, and Node.js 18+. The installer can download and verify a local Node.js runtime if it is missing.</TextBlock>
+          <StackPanel x:Name="PrereqList" Margin="0,6,0,10"/>
+          <Button x:Name="BtnElevate" Content="RUN AS ADMINISTRATOR" HorizontalAlignment="Left"/>
+          <Button x:Name="BtnReinstall" Content="REINSTALL / REPAIR DASHBOARD" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+          <Button x:Name="BtnGitHub" Content="GITHUB / PROJECT &amp; UPDATES" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+        </StackPanel>
+        <ScrollViewer x:Name="PageConfig" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+          <StackPanel>
+            <TextBlock FontSize="23" FontWeight="Bold">INSTALLATION</TextBlock>
+            <TextBlock Margin="0,10,0,4">UT2004 game folder or System folder</TextBlock>
+            <DockPanel><Button x:Name="BtnGame" DockPanel.Dock="Right" Content="BROWSE"/><TextBox x:Name="GamePath"/></DockPanel>
+            <TextBlock Margin="0,10,0,4">Dashboard folder</TextBlock>
+            <DockPanel><Button x:Name="BtnDashboard" DockPanel.Dock="Right" Content="BROWSE"/><TextBox x:Name="DashboardPath"/></DockPanel>
+            <TextBlock Margin="0,14,0,4" Foreground="#53e5ff" FontWeight="Bold">SERVERS</TextBlock>
+            <TextBlock Foreground="#8296ad" Margin="0,0,0,6">Detect existing tasks to monitor, or add as many new servers as you want.</TextBlock>
+            <DockPanel><Button x:Name="BtnDetect" DockPanel.Dock="Right" Content="DETECT EXISTING"/><TextBlock VerticalAlignment="Center">Existing scheduled tasks (select to monitor)</TextBlock></DockPanel>
+            <ListBox x:Name="ExistingTasks" SelectionMode="Multiple" DisplayMemberPath="Name" Height="75" Margin="0,5,0,10"/>
+            <TextBlock>New servers</TextBlock>
+            <ListBox x:Name="NewServers" DisplayMemberPath="Name" Height="75" Margin="0,5,0,8"/>
+            <TextBlock Margin="0,4,0,4">Task / server name</TextBlock><TextBox x:Name="ServerName" Text="UT2004 Server 1"/>
+            <TextBlock Margin="0,8,0,4">Map and game type</TextBlock>
+            <DockPanel><TextBox x:Name="ServerGame" DockPanel.Dock="Right" Width="260" Text="XGame.xDeathMatch"/><TextBox x:Name="ServerMap" Text="DM-Rankin" Margin="0,0,8,0"/></DockPanel>
+            <TextBlock Margin="0,8,0,4">Optional standalone mod folder (for example FragOps)</TextBlock><TextBox x:Name="ServerMod"/>
+            <TextBlock Margin="0,8,0,4">Game / query / WebAdmin ports</TextBlock>
+            <StackPanel Orientation="Horizontal"><TextBox x:Name="ServerPort" Width="100" Margin="0,0,8,0" Text="7777"/><TextBox x:Name="ServerQuery" Width="100" Margin="0,0,8,0" Text="7778"/><TextBox x:Name="ServerWeb" Width="100" Text="8080"/></StackPanel>
+            <TextBlock Margin="0,8,0,4">Optional URL options (for example MinPlayers=6)</TextBlock><TextBox x:Name="ServerOptions"/>
+            <StackPanel Orientation="Horizontal" Margin="0,10,0,0"><Button x:Name="BtnAddServer" Content="ADD SERVER" Style="{StaticResource Primary}"/><Button x:Name="BtnRemoveServer" Content="REMOVE SELECTED"/><Button x:Name="BtnNextPorts" Content="NEXT FREE PORTS"/></StackPanel>
+            <CheckBox x:Name="DashboardTask" Content="Create a dashboard task at logon" IsChecked="True"/>
+            <TextBlock Margin="0,14,0,4" Foreground="#53e5ff" FontWeight="Bold">TASK ACCOUNT</TextBlock>
+            <ComboBox x:Name="LogonMode" SelectedIndex="0"><ComboBoxItem Content="Current user / run when logged on"/><ComboBoxItem Content="Account password / run whether logged on or not"/></ComboBox>
+            <TextBlock Margin="0,8,0,4">Account (only for password mode)</TextBlock><TextBox x:Name="Account"/>
+            <TextBlock Margin="0,8,0,4">Password (not saved in config or logs)</TextBlock><PasswordBox x:Name="AccountPassword"/>
+            <CheckBox x:Name="StartupTrigger" Content="Start tasks at Windows startup instead of logon (password mode only)"/>
+            <TextBlock Margin="0,14,0,4" Foreground="#53e5ff" FontWeight="Bold">OPTIONS</TextBlock>
+            <CheckBox x:Name="ReinstallDashboard" Content="Reinstall / repair dashboard files (keep config and existing tasks)"/>
+            <CheckBox x:Name="UpdateScripts" Content="Update existing management scripts (backup first)"/>
+            <CheckBox x:Name="ReplaceTasks" Content="Replace existing selected tasks (backup XML first)"/>
+            <CheckBox x:Name="StartServers" Content="Start selected game servers after installation"/>
+            <CheckBox x:Name="StartDashboard" Content="Start the dashboard service after installation (do not open a browser)" IsChecked="True"/>
+            <CheckBox x:Name="EnableWebAdmin" Content="Enable local WebAdmin on TCP 8080 / 8081 / 8082"/>
+            <TextBlock Margin="0,8,0,4">WebAdmin password (stored in game INIs, not dashboard config; reuses existing private password if set)</TextBlock><PasswordBox x:Name="WebAdminPassword"/>
+            <TextBlock Margin="0,10,0,4">Optional offline Node.js ZIP (official Windows x64 archive)</TextBlock>
+            <DockPanel><Button x:Name="BtnNode" DockPanel.Dock="Right" Content="BROWSE"/><TextBox x:Name="NodeArchive"/></DockPanel>
+          </StackPanel>
+        </ScrollViewer>
+        <Grid x:Name="PageReview" Visibility="Collapsed">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+          <TextBlock FontSize="23" FontWeight="Bold">REVIEW &amp; INSTALL</TextBlock>
+          <TextBlock x:Name="Summary" Grid.Row="1" Foreground="#8296ad" Margin="0,10,0,12"/>
+          <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"><TextBlock x:Name="InstallLog" FontFamily="Consolas" FontSize="12" Foreground="#53e5ff"/></ScrollViewer>
+        </Grid>
+      </Grid>
+    </Border>
+    <DockPanel Grid.Row="2">
+      <TextBlock x:Name="Status" DockPanel.Dock="Left" Foreground="#8296ad" VerticalAlignment="Center" Width="430"/>
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button x:Name="BtnBack" Content="BACK" IsEnabled="False"/><Button x:Name="BtnNext" Content="NEXT"/><Button x:Name="BtnInstall" Content="INSTALL" Style="{StaticResource Primary}" Visibility="Collapsed"/><Button x:Name="BtnOpen" Content="OPEN DASHBOARD" Style="{StaticResource Primary}" Visibility="Collapsed"/>
+      </StackPanel>
+    </DockPanel>
+  </Grid>
+</Window>

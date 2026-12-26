@@ -1,0 +1,8 @@
+node_modules/
+runtime/
+config.json
+*.log
+*.flag
+*.tmp
+.DS_Store
+Thumbs.db
