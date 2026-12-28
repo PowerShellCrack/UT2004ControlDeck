@@ -29,7 +29,7 @@ if ($state.ContainsKey('mod')) {
 }
 if ($Server -eq 'private') {
     if ($Clear) { $state.Remove('private') } else {
-        $ids = @($MutatorsJson | ConvertFrom-Json)
+        $ids = [object[]](ConvertFrom-Json -InputObject $MutatorsJson)
         $state.private = @{ mutators=$ids }
     }
     $task = 'UT2004 Private Server'
@@ -38,7 +38,7 @@ if ($Server -eq 'private') {
     if (-not $Profile) { throw 'A profile is required for the Mod Server.' }
     if (-not $state.ContainsKey('mod')) { $state.mod = @{} }
     if ($Clear) { $state.mod.Remove($Profile) } else {
-        $ids = @($MutatorsJson | ConvertFrom-Json)
+        $ids = [object[]](ConvertFrom-Json -InputObject $MutatorsJson)
         $state.mod[$Profile] = @{ mutators=$ids }
     }
     $task = 'UT2004 Mod Server'
@@ -46,7 +46,7 @@ if ($Server -eq 'private') {
 } else {
     if (-not $Server) { throw 'A server ID is required.' }
     if ($Clear) { $state.Remove($Server) } else {
-        $ids = @($MutatorsJson | ConvertFrom-Json)
+        $ids = [object[]](ConvertFrom-Json -InputObject $MutatorsJson)
         $state[$Server] = @{ mutators=$ids }
     }
     $definitions = Join-Path $PSScriptRoot 'UT2004-ControlDeck-Servers.json'

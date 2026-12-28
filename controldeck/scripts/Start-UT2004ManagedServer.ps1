@@ -33,7 +33,22 @@ if($ServerId -eq 'fragops' -and -not $server.mod -and (Test-Path -LiteralPath $b
     $url=[regex]::Replace($url,'(?i)\?MinPlayers=\d+','')
     $url += '?MinPlayers=' + $(if($bots.enabled){'6'}else{'0'})
 }
+$assignments=Join-Path $system 'UT2004-ServerProfiles.json'
+$customHelper=Join-Path $system 'Get-UT2004CustomProfiles.ps1'
+$nameHelper=Join-Path $system 'Set-UT2004ManagedServerName.ps1'
+if(-not $server.mod -and (Test-Path -LiteralPath $assignments) -and (Test-Path -LiteralPath $customHelper) -and (Test-Path -LiteralPath $nameHelper)){
+    $state=Get-Content -LiteralPath $assignments -Raw | ConvertFrom-Json
+    $active=$state.$ServerId.active
+    $custom=& $customHelper
+    $labels=@{Stock='Stock Deathmatch';Chaos='Chaos mod';UC2='UC2 mod';Ballistic='Ballistic mod';RPG='RPG mod';Matrix='Monkey Matrix mod';Jailbreak='Jailbreak mod';Carball='Carball mod'}
+    if($active -and $custom.ContainsKey($active)){
+        $null=& $nameHelper -IniPath $ini -BaseName $server.title -ProfileName $custom[$active].Name -Bots ([bool]($bots -and $bots.supported -and $bots.enabled))
+    }elseif($active -and $labels.ContainsKey($active)){
+        $null=& $nameHelper -IniPath $ini -BaseName $server.title -ProfileName $labels[$active] -Bots ([bool]($bots -and $bots.supported -and $bots.enabled))
+    }
+}
 $mutatorHelper=Join-Path $system 'Get-UT2004Mutators.ps1'
+$packageHelper=Join-Path $system 'Ensure-UT2004MutatorPackages.ps1'
 if(-not $server.mod -and -not $launch -and (Test-Path -LiteralPath $mutatorHelper)){
     $mutators=& $mutatorHelper -Server $ServerId
     if($mutators.configured -and $mutators.mutators.Count){
@@ -68,6 +83,9 @@ while ($true) {
         }
         if ($existing) { $process = Get-Process -Id $existing.ProcessId }
         else {
+            if(-not $server.mod -and $mutators.configured -and $mutators.mutators.Count -and (Test-Path -LiteralPath $packageHelper)){
+                & $packageHelper -IniPath $ini -MutatorsJson (ConvertTo-Json -InputObject $mutators.mutators -Compress)
+            }
             $process = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $system -WindowStyle Hidden -PassThru
             Write-TaskLog "Started managed server $ServerId (PID $($process.Id))."
         }

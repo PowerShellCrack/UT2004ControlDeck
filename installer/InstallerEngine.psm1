@@ -3,6 +3,7 @@ $script:ProjectRoot = Split-Path $PSScriptRoot -Parent
 $script:RuntimeRoot = Join-Path $script:ProjectRoot 'controldeck'
 $script:NodeVersion = '22.15.0'
 $script:NodeZipHash = '06067D4F0D463F90ED803D5ECA5B039A05DEC5D70FC7B7CC254803A59BD0E27C'
+$script:MapToolZipHash = '2CEAD261B360DBCC3E703F091837B415F868250DD6A73A154F4232D09E226EF8'
 
 if (-not ('UTInstallerFileAccess' -as [type])) {
     Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles; public class UTInstallerFileAccess { [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template); }'
@@ -64,6 +65,41 @@ function Install-UTNodeRuntime {
         Write-UTFile (Join-Path $runtime 'node.exe') ([IO.File]::ReadAllBytes($node.FullName))
         return Get-UTNodeRuntime -DashboardPath $DashboardPath
     } finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force } }
+}
+
+function Get-UTMapImageTool {
+    param([string]$DashboardPath,[string]$GameRoot)
+    $candidates=@()
+    if($DashboardPath){$candidates += Join-Path $DashboardPath 'Tools\umodel.exe'}
+    if($GameRoot){$candidates += Join-Path $GameRoot 'Tools\umodel.exe';$candidates += Join-Path $GameRoot 'Dashboard\Tools\umodel.exe'}
+    $command=Get-Command umodel.exe -ErrorAction SilentlyContinue
+    if($command){$candidates += $command.Source}
+    foreach($candidate in ($candidates | Where-Object {$_} | Select-Object -Unique)){
+        if(Test-Path -LiteralPath $candidate){return [pscustomobject]@{Path=$candidate;Directory=(Split-Path $candidate -Parent)}}
+    }
+    return $null
+}
+
+function Install-UTMapImageTool {
+    param([Parameter(Mandatory=$true)][string]$DashboardPath,[string]$Archive)
+    $tools=Join-Path $DashboardPath 'Tools'
+    $temp=Join-Path ([IO.Path]::GetTempPath()) ('ut2004-map-tool-'+[guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $temp -Force|Out-Null
+    try{
+        $zip=if($Archive){$Archive}else{Join-Path $temp 'umodel_win32.zip'}
+        if(-not $Archive){Invoke-WebRequest -UseBasicParsing -Uri 'https://www.gildor.org/files/umodel/umodel_win32.zip' -OutFile $zip}
+        if(-not (Test-Path -LiteralPath $zip)){throw "UEViewer archive not found: $zip"}
+        if((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine $script:MapToolZipHash){throw 'UEViewer archive checksum did not match the official release.'}
+        Expand-Archive -LiteralPath $zip -DestinationPath $temp -Force
+        $exe=Get-ChildItem -LiteralPath $temp -Filter umodel.exe -Recurse -File | Select-Object -First 1
+        if(-not $exe){throw 'UEViewer archive does not contain umodel.exe.'}
+        foreach($name in @('umodel.exe','SDL2.dll','LICENSE.txt')){
+            $file=Get-ChildItem -LiteralPath $temp -Filter $name -Recurse -File | Select-Object -First 1
+            if(-not $file){throw "UEViewer archive is missing $name."}
+            Write-UTFile (Join-Path $tools $name) ([IO.File]::ReadAllBytes($file.FullName))
+        }
+        return Get-UTMapImageTool -DashboardPath $DashboardPath
+    }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Recurse -Force}}
 }
 
 function Get-UTInstallerServers {
@@ -157,7 +193,7 @@ function Test-UTWritable {
 }
 
 function Get-UTInstallerPrerequisites {
-    param([string]$GameRoot,[string]$DashboardPath,[object[]]$Servers,[switch]$DashboardTask,[switch]$ReinstallDashboard)
+    param([string]$GameRoot,[string]$DashboardPath,[object[]]$Servers,[switch]$DashboardTask,[switch]$ReinstallDashboard,[switch]$MapImages)
     $items = @()
     $items += [pscustomobject]@{ Name='Windows PowerShell'; Status=$(if($PSVersionTable.PSVersion.Major -ge 5){'OK'}else{'ERROR'}); Detail="PowerShell $($PSVersionTable.PSVersion)" }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -182,6 +218,10 @@ function Get-UTInstallerPrerequisites {
     }
     $node = Get-UTNodeRuntime -DashboardPath $DashboardPath
     $items += [pscustomobject]@{ Name='Node.js 18 or newer'; Status=$(if($node -and $node.Major -ge 18){'OK'}else{'WARN'}); Detail=$(if($node){"$($node.Version) at $($node.Path)"}else{'The installer can download and verify a local Node.js runtime'}) }
+    if($MapImages){
+        $tool=Get-UTMapImageTool -DashboardPath $DashboardPath -GameRoot $root
+        $items += [pscustomobject]@{Name='Map screenshots';Status=$(if($tool){'OK'}else{'WARN'});Detail=$(if($tool){"UEViewer found at $($tool.Path)"}else{'The installer can download and verify UEViewer; existing images are kept'})}
+    }
     $ports=@($selected | ForEach-Object {$_.Port;$_.Query})
     $listeners=@(if($ports.Count){Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Where-Object {$_.LocalPort -in $ports}})
     foreach ($server in $selected) {
@@ -332,6 +372,8 @@ function Install-UTControlDeck {
         [switch]$EnableWebAdmin,
         [string]$WebAdminPassword,
         [string]$NodeArchive,
+        [switch]$MapImages,
+        [string]$MapImagesArchive,
         [string]$Account,
         [string]$Password,
         [ValidateSet('InteractiveToken','Password')][string]$LogonType='InteractiveToken',
@@ -353,7 +395,7 @@ function Install-UTControlDeck {
     if(($names | Select-Object -Unique).Count -ne $names.Count -or ($ids | Select-Object -Unique).Count -ne $ids.Count){throw 'Server names and IDs must be unique.'}
     $ports=@($all | ForEach-Object {if($_.Port){$_.Port};if($_.Query){$_.Query};if($_.Web){$_.Web}})
     if(($ports | Select-Object -Unique).Count -ne $ports.Count){throw 'Server game, query and WebAdmin ports must be unique.'}
-    $prereqs=Get-UTInstallerPrerequisites -GameRoot $root -DashboardPath $DashboardPath -Servers $selected -DashboardTask:$DashboardTask -ReinstallDashboard:$ReinstallDashboard
+    $prereqs=Get-UTInstallerPrerequisites -GameRoot $root -DashboardPath $DashboardPath -Servers $selected -DashboardTask:$DashboardTask -ReinstallDashboard:$ReinstallDashboard -MapImages:$MapImages
     $errors=@($prereqs | Where-Object {$_.Status -eq 'ERROR'})
     if($errors.Count){throw ($errors | ForEach-Object {"$($_.Name): $($_.Detail)"} | Out-String)}
     if($EnableWebAdmin -and $selected.Count -and -not $WebAdminPassword){
@@ -368,7 +410,7 @@ function Install-UTControlDeck {
     $accountName=if($Account){$Account}else{[Security.Principal.WindowsIdentity]::GetCurrent().Name}
     $backup=Join-Path $DashboardPath ("InstallerBackup\"+(Get-Date -Format 'yyyyMMdd-HHmmss'))
     if($Progress){& $Progress 'Copying dashboard files...'}
-    foreach($file in @('server.mjs','config.mjs','profiles.mjs','mutators.mjs','webadmin.mjs','discovery.mjs','bots.mjs','stock.mjs','package.json','Start-Dashboard.bat')){
+    foreach($file in @('server.mjs','config.mjs','profiles.mjs','mutators.mjs','webadmin.mjs','discovery.mjs','bots.mjs','gamebots.mjs','stock.mjs','package.json','Start-Dashboard.bat')){
         $source=if($file -eq 'package.json'){Join-Path $script:ProjectRoot $file}else{Join-Path $script:RuntimeRoot $file}
         $destination=Join-Path $DashboardPath $file
         if($source -ine $destination){
@@ -384,6 +426,10 @@ function Install-UTControlDeck {
     $publicDestination=Join-Path $DashboardPath 'public'
     if($publicSource -ine $publicDestination){Copy-UTTree $publicSource $publicDestination}
     $scriptSource=Join-Path $script:RuntimeRoot 'scripts'
+    $imageScripts=Join-Path $DashboardPath 'scripts'
+    foreach($name in @('Export-UT2004MapImages.ps1','Convert-UT2004TgaToPng.ps1')){
+        Write-UTFile (Join-Path $imageScripts $name) ([IO.File]::ReadAllBytes((Join-Path $scriptSource $name)))
+    }
     if($UpdateScripts){Copy-UTTree $scriptSource $system -BackupDir (Join-Path $backup 'System')}
     elseif(-not $ReinstallDashboard){Copy-UTTree $scriptSource $system -PreserveExisting}
     $node=Get-UTNodeRuntime -DashboardPath $DashboardPath
@@ -396,6 +442,24 @@ function Install-UTControlDeck {
     if($node.Path -ine $localNode){
         Write-UTFile $localNode ([IO.File]::ReadAllBytes($node.Path))
         $node=Get-UTNodeRuntime -DashboardPath $DashboardPath
+    }
+    $mapResult=[pscustomobject]@{Enabled=[bool]$MapImages;Tool='';Exported=0;Skipped=0;Missing=0;Error=''}
+    if($MapImages){
+        if($Progress){& $Progress 'Preparing map screenshots...'}
+        try{
+            $tool=Get-UTMapImageTool -DashboardPath $DashboardPath -GameRoot $root
+            if(-not $tool){$tool=Install-UTMapImageTool -DashboardPath $DashboardPath -Archive $MapImagesArchive}
+            $mapResult.Tool=$tool.Path
+            & (Join-Path $imageScripts 'Export-UT2004MapImages.ps1') -GameRoot $root -OutputDir (Join-Path $publicDestination 'images\maps') -UEViewer $tool.Path -WarningVariable mapWarnings -WarningAction SilentlyContinue | ForEach-Object {
+                if($_ -match '^Exported |^Copied '){$mapResult.Exported++;if($Progress -and $mapResult.Exported % 10 -eq 0){& $Progress "Map screenshots: $($mapResult.Exported) generated..."}}
+                elseif($_ -match '^Skipped '){$mapResult.Skipped++}
+            }
+            $mapResult.Missing=@($mapWarnings | Where-Object {$_ -match 'No embedded screenshot|did not export'}).Count
+            if($Progress){& $Progress "Map screenshots: $($mapResult.Exported) generated, $($mapResult.Skipped) kept, $($mapResult.Missing) without embedded screenshots."}
+        }catch{
+            $mapResult.Error=$_.Exception.Message
+            if($Progress){& $Progress "Map screenshots unavailable: $($mapResult.Error)"}
+        }
     }
     if($Progress){& $Progress 'Preparing server configuration...'}
     $settings=Join-Path $system 'UT2004-InstallerSettings.json'
@@ -488,7 +552,7 @@ function Install-UTControlDeck {
     }
     if($StartDashboard){Start-UTDashboard -DashboardPath $DashboardPath}
     if($Progress){& $Progress 'Installation complete.'}
-    return [pscustomobject]@{Dashboard=$DashboardPath;Node=$node.Path;Tasks=@($tasks|ForEach-Object {$_.Name});Reinstalled=[bool]$ReinstallDashboard}
+    return [pscustomobject]@{Dashboard=$DashboardPath;Node=$node.Path;Tasks=@($tasks|ForEach-Object {$_.Name});Reinstalled=[bool]$ReinstallDashboard;MapImages=$mapResult}
 }
 
-Export-ModuleMember -Function Get-UTGameRoot,Get-UTNodeRuntime,Install-UTNodeRuntime,Get-UTInstallerServers,New-UTServerDefinition,Get-UTExistingServers,Get-UTNextServerPorts,Get-UTInstallerPrerequisites,New-UTTaskXml,Install-UTControlDeck,Start-UTDashboard
+Export-ModuleMember -Function Get-UTGameRoot,Get-UTNodeRuntime,Install-UTNodeRuntime,Get-UTMapImageTool,Install-UTMapImageTool,Get-UTInstallerServers,New-UTServerDefinition,Get-UTExistingServers,Get-UTNextServerPorts,Get-UTInstallerPrerequisites,New-UTTaskXml,Install-UTControlDeck,Start-UTDashboard

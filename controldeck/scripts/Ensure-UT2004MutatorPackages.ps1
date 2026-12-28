@@ -1,9 +1,10 @@
-param([string]$IniPath, [string]$MutatorsJson)
+param([string]$IniPath, [string]$MutatorsJson, [string[]]$ExtraPackages=@())
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath $IniPath)) { throw "INI not found: $IniPath" }
-$ids = @($MutatorsJson | ConvertFrom-Json)
-if ($ids.Count -eq 0) { return }
-$packages = @()
+$ids = if($MutatorsJson){[object[]](ConvertFrom-Json -InputObject $MutatorsJson)}else{@()}
+if ($ids.Count -eq 0 -and $ExtraPackages.Count -eq 0) { return }
+$packages = @($ExtraPackages)
+foreach($package in $ExtraPackages){if($package -notmatch '^[A-Za-z0-9_-]+$'){throw "Invalid package: $package"}}
 foreach ($id in $ids) {
     if ($id -notmatch '^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$') { throw "Invalid mutator class: $id" }
     $package = $id.Split('.')[0]

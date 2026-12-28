@@ -16,7 +16,7 @@ $xaml = [xml](Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Installer.xaml'
 $reader = [Xml.XmlNodeReader]::new($xaml)
 $window = [Windows.Markup.XamlReader]::Load($reader)
 $ui = @{}
-foreach ($name in @('TitleBar','BtnMinimize','BtnClose','PageWelcome','PageConfig','PageReview','PrereqList','BtnElevate','BtnReinstall','BtnGitHub','GamePath','DashboardPath','BtnGame','BtnDashboard','ExistingTasks','NewServers','BtnDetect','BtnAddServer','BtnRemoveServer','BtnNextPorts','ServerName','ServerMap','ServerGame','ServerMod','ServerPort','ServerQuery','ServerWeb','ServerOptions','DashboardTask','LogonMode','Account','AccountPassword','StartupTrigger','ReinstallDashboard','UpdateScripts','ReplaceTasks','StartServers','StartDashboard','EnableWebAdmin','WebAdminPassword','NodeArchive','BtnNode','Summary','InstallLog','Status','BtnBack','BtnNext','BtnInstall','BtnOpen')) { $ui[$name] = $window.FindName($name) }
+foreach ($name in @('TitleBar','BtnMinimize','BtnClose','PageWelcome','PageConfig','PageReview','PrereqList','BtnElevate','BtnReinstall','BtnGitHub','GamePath','DashboardPath','BtnGame','BtnDashboard','ExistingTasks','NewServers','BtnDetect','BtnAddServer','BtnRemoveServer','BtnNextPorts','ServerName','ServerMap','ServerGame','ServerMod','ServerPort','ServerQuery','ServerWeb','ServerOptions','DashboardTask','LogonMode','Account','AccountPassword','StartupTrigger','ReinstallDashboard','UpdateScripts','ReplaceTasks','StartServers','StartDashboard','MapImages','MapImagesArchive','BtnMapImages','EnableWebAdmin','WebAdminPassword','NodeArchive','BtnNode','Summary','InstallLog','Status','BtnBack','BtnNext','BtnInstall','BtnOpen')) { $ui[$name] = $window.FindName($name) }
 if ($ui.Values -contains $null) { throw 'Installer XAML contains a missing control.' }
 if ($ui.BtnMinimize.Content -ne [string][char]0x2014) { throw 'Installer minimize glyph did not decode correctly.' }
 $script:Page = 0
@@ -141,9 +141,10 @@ function Refresh-Prereqs {
     $serverJson=if($servers.Count){ConvertTo-Json -InputObject $servers -Depth 6 -Compress}else{'[]'}
     $dashboardTask=[bool]$ui.DashboardTask.IsChecked
     $reinstall=[bool]$ui.ReinstallDashboard.IsChecked
+    $mapImages=[bool]$ui.MapImages.IsChecked
     if($Synchronous){
         try {
-            $items=Get-UTInstallerPrerequisites -GameRoot $game -DashboardPath $dashboard -Servers $servers -DashboardTask:$dashboardTask -ReinstallDashboard:$reinstall
+            $items=Get-UTInstallerPrerequisites -GameRoot $game -DashboardPath $dashboard -Servers $servers -DashboardTask:$dashboardTask -ReinstallDashboard:$reinstall -MapImages:$mapImages
             return Render-Prereqs $items
         } catch {
             $script:PrereqError=$true
@@ -156,19 +157,19 @@ function Refresh-Prereqs {
         $ps=[powershell]::Create()
         $ps.Runspace=$runspace
         $null=$ps.AddScript({
-            param($module,$game,$dashboard,$serverJson,$dashboardTask,$reinstall,$discover)
+            param($module,$game,$dashboard,$serverJson,$dashboardTask,$reinstall,$discover,$mapImages)
             $ErrorActionPreference='Stop'
             Import-Module $module -Force -DisableNameChecking
             $servers=@()
             if($serverJson -and $serverJson -ne '[]'){$servers=@($serverJson | ConvertFrom-Json)}
-            $prereqs=@(Get-UTInstallerPrerequisites -GameRoot $game -DashboardPath $dashboard -Servers $servers -DashboardTask:$dashboardTask -ReinstallDashboard:$reinstall)
+            $prereqs=@(Get-UTInstallerPrerequisites -GameRoot $game -DashboardPath $dashboard -Servers $servers -DashboardTask:$dashboardTask -ReinstallDashboard:$reinstall -MapImages:$mapImages)
             if($discover){
                 $existing=@();$ports=$null;$discoveryError=''
                 try{$existing=@(Get-UTExistingServers -GameRoot $game);$ports=Get-UTNextServerPorts -Servers @($existing + $servers)}
                 catch{$discoveryError=$_.Exception.Message}
                 [pscustomobject]@{Prereqs=$prereqs;Existing=$existing;Ports=$ports;DiscoveryError=$discoveryError}
             } else { $prereqs }
-        }).AddArgument($script:EnginePath).AddArgument($game).AddArgument($dashboard).AddArgument($serverJson).AddArgument($dashboardTask).AddArgument($reinstall).AddArgument([bool]$IncludeDiscovery)
+        }).AddArgument($script:EnginePath).AddArgument($game).AddArgument($dashboard).AddArgument($serverJson).AddArgument($dashboardTask).AddArgument($reinstall).AddArgument([bool]$IncludeDiscovery).AddArgument($mapImages)
         $handle=$ps.BeginInvoke()
         $script:PrereqJob=[pscustomobject]@{PowerShell=$ps;Runspace=$runspace;Handle=$handle}
     } catch {
@@ -189,7 +190,7 @@ function Show-Page {
     if ($Page -eq 2) {
         $names=@((Get-SelectedServers) | ForEach-Object {$_.Name})
         $monitor=@((Get-MonitorTasks) | ForEach-Object {$_.Name})
-        $ui.Summary.Text = "Game: $($ui.GamePath.Text)`nDashboard: $($ui.DashboardPath.Text)`nNew servers: $($names -join ', ')`nMonitor existing: $($monitor -join ', ')`nDashboard task: $($ui.DashboardTask.IsChecked)`nStart dashboard: $($ui.StartDashboard.IsChecked)"
+        $ui.Summary.Text = "Game: $($ui.GamePath.Text)`nDashboard: $($ui.DashboardPath.Text)`nNew servers: $($names -join ', ')`nMonitor existing: $($monitor -join ', ')`nDashboard task: $($ui.DashboardTask.IsChecked)`nStart dashboard: $($ui.StartDashboard.IsChecked)`nMap screenshots: $($ui.MapImages.IsChecked)"
         $ui.BtnInstall.IsEnabled=$false
         Refresh-Prereqs
     }
@@ -268,6 +269,8 @@ $ui.BtnRemoveServer.Add_Click({
     Refresh-Ports
 })
 $ui.BtnNode.Add_Click({ $dialog=New-Object Windows.Forms.OpenFileDialog; $dialog.Filter='Node.js ZIP|*.zip'; if($dialog.ShowDialog() -eq 'OK'){$ui.NodeArchive.Text=$dialog.FileName} })
+$ui.BtnMapImages.Add_Click({ $dialog=New-Object Windows.Forms.OpenFileDialog; $dialog.Filter='UEViewer ZIP|*.zip'; if($dialog.ShowDialog() -eq 'OK'){$ui.MapImagesArchive.Text=$dialog.FileName} })
+$ui.MapImages.Add_Click({ $null=Refresh-Prereqs })
 $ui.BtnElevate.Add_Click({ $arguments="-NoProfile -STA -ExecutionPolicy Bypass -File `"$PSCommandPath`""; Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments; $window.Close() })
 $ui.BtnBack.Add_Click({ if($script:Page -gt 0){Show-Page ($script:Page-1)} })
 $ui.BtnNext.Add_Click({
@@ -285,12 +288,12 @@ $ui.BtnInstall.Add_Click({
         $params=@{
             GameRoot=$ui.GamePath.Text;DashboardPath=$ui.DashboardPath.Text;Servers=(Get-SelectedServers);MonitorTasks=(Get-MonitorTasks);DashboardTask=$ui.DashboardTask.IsChecked;
             StartDashboard=$ui.StartDashboard.IsChecked;StartServers=$ui.StartServers.IsChecked;UpdateScripts=$ui.UpdateScripts.IsChecked;ReplaceTasks=$ui.ReplaceTasks.IsChecked;ReinstallDashboard=$ui.ReinstallDashboard.IsChecked;
-            EnableWebAdmin=$ui.EnableWebAdmin.IsChecked;WebAdminPassword=$ui.WebAdminPassword.Password;NodeArchive=$ui.NodeArchive.Text;
+            EnableWebAdmin=$ui.EnableWebAdmin.IsChecked;WebAdminPassword=$ui.WebAdminPassword.Password;NodeArchive=$ui.NodeArchive.Text;MapImages=$ui.MapImages.IsChecked;MapImagesArchive=$ui.MapImagesArchive.Text;
             Account=$ui.Account.Text;Password=$ui.AccountPassword.Password;LogonType=$(if($ui.LogonMode.SelectedIndex -eq 1){'Password'}else{'InteractiveToken'});
             Trigger=$(if($ui.StartupTrigger.IsChecked){'Startup'}else{'Logon'});Progress={param($message) Add-Log $message}
         }
         $result=Install-UTControlDeck @params
-        $ui.Status.Text='Installation complete.'
+        $ui.Status.Text=if($result.MapImages.Error){'Installation complete; map screenshots unavailable. See log.'}else{'Installation complete.'}
         $ui.BtnOpen.Visibility='Visible'
         $ui.AccountPassword.Clear(); $ui.WebAdminPassword.Clear()
     } catch { $ui.Status.Text=$_.Exception.Message; Add-Log "ERROR: $($_.Exception.Message)" }

@@ -8,12 +8,17 @@ import { conflicts, getDefaultMutators, getOverride, presets, readCatalog, suppo
 import { readWebAdmin } from './webadmin.mjs';
 import { discover, exists, mergeDiscovery } from './discovery.mjs';
 import { botSetting, botSupport } from './bots.mjs';
-import { stockCatalog, stockSetting, stockSupported, validateStock } from './stock.mjs';
-import { assignServerProfile, compatibleProfile, createCustomProfile, CustomProfileError, mergeCustomProfiles, modServerName, readCustomProfiles, readServerProfiles, serverProfileState, writeServerProfiles } from './profiles.mjs';
+import { mapImageName, mapImages, stockCatalog, stockSetting, stockSupported, validateStock } from './stock.mjs';
+import { assignServerProfile, compatibleProfile, createCustomProfile, CustomProfileError, mergeCustomProfiles, modServerName, readCustomProfiles, readServerProfiles, removeServerProfile, renameCustomProfile, serverProfileState, writeServerProfiles } from './profiles.mjs';
+import { controlGameBots, gameBotsStatus } from './gamebots.mjs';
 
 const dashboardDir = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(dashboardDir, 'public');
 const powershell = 'powershell.exe';
+
+function imageDirectory(config) {
+  return config.imageDir ? path.resolve(config.imageDir) : path.join(publicDir, 'images', 'maps');
+}
 
 function powershellCommand(command) {
   return new Promise((resolve, reject) => {
@@ -68,6 +73,10 @@ async function queryTasks(run, config) {
   return { tasks: Array.isArray(data.tasks) ? data.tasks : [], ports: Array.isArray(data.ports) ? data.ports : [] };
 }
 
+function activeModProfile(selected, log) {
+  return [...log.matchAll(/Started UT2004 mod server profile ([A-Za-z0-9_-]+) \(PID/g)].at(-1)?.[1] || selected.trim() || 'Chaos';
+}
+
 async function getStatus(run, config) {
   const [query, selected, log, botState, stockState, serverProfiles] = await Promise.all([
     queryTasks(run, config),
@@ -78,11 +87,9 @@ async function getStatus(run, config) {
     readServerProfiles(config.systemDir)
   ]);
   const selectedProfile = selected.trim() || 'Chaos';
-  const started = [...log.matchAll(/Started UT2004 mod server profile ([A-Za-z0-9_-]+) \(PID/g)].at(-1)?.[1];
-  const activeProfile = started || selectedProfile;
+  const activeProfile = activeModProfile(selected, log);
   const profileScript = config.profileScript && config.systemDir ? (path.isAbsolute(config.profileScript) ? config.profileScript : path.join(config.systemDir, config.profileScript)) : '';
   const modProfile = config.profiles.find((profile) => profile.id === activeProfile);
-  const modBots = botSetting(botState, 'mod', activeProfile);
   const standalone = (server) => {
     const profile = config.profiles.find((item) => item.id === (server.id === 'mod' ? activeProfile : serverProfiles[server.id]?.active));
     return Boolean(profile?.standalone);
@@ -103,9 +110,12 @@ async function getStatus(run, config) {
     },
     updatedAt: new Date().toISOString(),
     branding: config.branding,
-    servers: config.servers.map((server) => ({
+    servers: config.servers.map((server) => {
+      const profile = server.id === 'mod' ? modProfile : !server.mod ? config.profiles.find((item) => item.id === serverProfiles[server.id]?.active) : null;
+      const bots = botSetting(botState, server.id, server.id === 'mod' ? activeProfile : '');
+      return {
       ...server,
-      ...(server.id === 'mod' && modProfile ? { advertisedName: modServerName(server.title, modProfile, modBots.supported && modBots.enabled) } : {}),
+      ...(profile ? { advertisedName: modServerName(server.title, profile, bots.supported && bots.enabled) } : {}),
       state: query.tasks.find((task) => task.name === server.task)?.state || 'Unknown',
       listening: query.ports.includes(server.port),
       queryListening: query.ports.includes(server.query),
@@ -113,11 +123,12 @@ async function getStatus(run, config) {
       stockSupported: stockSupported(server) && !standalone(server),
       stock: stockSupported(server) ? stockSetting(stockState, server.id) : null,
       profileState: serverProfileState(server, serverProfiles, config.profiles, activeProfile)
-    }))
+      };
+    })
   };
 }
 
-async function getMutators(config, server, profile) {
+async function getMutators(config, server, profile, wizard = false) {
   const selected = profile || '';
   const target = config.servers.find((item) => item.id === server);
   const stock = stockSupported(target);
@@ -132,7 +143,7 @@ async function getMutators(config, server, profile) {
   const preview = stock && profile && activeProfile !== profile;
   const active = preview ? (custom?.mutators || getDefaultMutators('mod', profile)) : override ?? (custom?.mutators || getDefaultMutators(server, selected));
   const supported = supportedMutators(server, selected, stock) && !(stock && activeStandalone && (!profile || profile === activeProfile));
-  const availablePresets = !supported ? [] : custom || (stock && server !== 'private') ? presets.filter((preset) => preset.mutators.every((id) => catalog.some((item) => item.id === id))) : selected === 'Stock' ? presets.filter((item) => ['stock','lowgrav'].includes(item.id)) : selected === 'Ballistic' ? presets.filter((item) => ['stock','ballistic'].includes(item.id)) : selected === 'RPG' ? presets.filter((item) => ['stock','rpg'].includes(item.id)) : selected === 'Matrix' ? presets.filter((item) => ['stock','matrix'].includes(item.id)) : presets.filter((item) => !['ballistic','rpg','matrix'].includes(item.id));
+  const availablePresets = !supported ? [] : wizard || custom || (stock && server !== 'private') ? presets.filter((preset) => preset.mutators.every((id) => catalog.some((item) => item.id === id))) : selected === 'Stock' ? presets.filter((item) => ['stock','lowgrav'].includes(item.id)) : selected === 'Ballistic' ? presets.filter((item) => ['stock','ballistic'].includes(item.id)) : selected === 'RPG' ? presets.filter((item) => ['stock','rpg'].includes(item.id)) : selected === 'Matrix' ? presets.filter((item) => ['stock','matrix'].includes(item.id)) : presets.filter((item) => !['ballistic','rpg','matrix'].includes(item.id));
   return { server, profile: selected, catalog, conflicts, presets: availablePresets, active, override: override !== undefined, supported };
 }
 
@@ -153,6 +164,27 @@ async function saveCustomProfile(config, title, mutators, server = 'mod') {
   return profile;
 }
 
+async function renameSavedCustomProfile(config, run, id, title, server, restart) {
+  const existing = await readCustomProfiles(config.systemDir);
+  const previous = existing.find((item) => item.id === id);
+  if (!previous) throw new CustomProfileError('This custom mod could not be found.');
+  const profile = renameCustomProfile(previous, title, [...config.profiles, ...existing]);
+  const target = restart ? config.servers.find((item) => item.id === server) : null;
+  if (restart && !target) throw new CustomProfileError('Choose a valid server to restart.');
+  await fs.writeFile(path.join(config.systemDir, 'UT2004-CustomProfiles.json'), `${JSON.stringify(existing.map((item) => item.id === id ? profile : item), null, 2)}\n`, 'utf8');
+  let restarted = false;
+  if (restart) {
+    const assignments = await readServerProfiles(config.systemDir);
+    let active = assignments[server]?.active;
+    if (server === 'mod') {
+      const [selected, log] = await Promise.all([readText(path.join(config.systemDir, config.profileStateFile)), readText(path.join(config.systemDir, config.modTaskLog))]);
+      active = activeModProfile(selected, log);
+    }
+    if (active === id) { await setManagedName(config, run, server, profile); await restartServer(config, run, server); restarted = true; }
+  }
+  return { profile, restarted };
+}
+
 async function addServerProfile(config, server, profileId) {
   const target = config.servers.find((item) => item.id === server);
   const profile = config.profiles.find((item) => item.id === profileId);
@@ -161,6 +193,23 @@ async function addServerProfile(config, server, profileId) {
   const current = serverProfileState(target, assignments, config.profiles);
   if (current.saved.includes(profileId)) throw new CustomProfileError('This mod is already saved to that server.');
   await writeServerProfiles(config.systemDir, assignServerProfile(assignments, target, profileId, config.profiles));
+  return profile;
+}
+
+async function deleteServerProfile(config, server, profileId) {
+  const target = config.servers.find((item) => item.id === server);
+  const profile = config.profiles.find((item) => item.id === profileId);
+  if (!target || !profile) throw new CustomProfileError('Choose a valid server and mod.');
+  const assignments = await readServerProfiles(config.systemDir);
+  let active = '';
+  if (server === 'mod') {
+    const [selected, log] = await Promise.all([
+      readText(path.join(config.systemDir, config.profileStateFile)),
+      readText(path.join(config.systemDir, config.modTaskLog))
+    ]);
+    active = activeModProfile(selected, log);
+  }
+  await writeServerProfiles(config.systemDir, removeServerProfile(assignments, target, profileId, config.profiles, active));
   return profile;
 }
 
@@ -197,9 +246,27 @@ async function deployServerProfile(config, run, server, profileId, bots) {
   }
   if (typeof bots === 'boolean') await setBots(config, run, server, '', bots);
   const ids = profile.custom ? profile.mutators : getDefaultMutators('mod', profileId);
+  await setManagedName(config, run, server, profile);
   await setMutators(config, run, server, profileId, ids);
   assignments[server] = { ...(assignments[server] || { saved: [] }), active: profileId };
   await writeServerProfiles(config.systemDir, assignments);
+}
+
+async function setManagedName(config, run, server, profile) {
+  const target = config.servers.find((item) => item.id === server);
+  if (!target || ['mod','private'].includes(server) || target.mod || !stockSupported(target)) return;
+  const script = path.join(config.systemDir, 'Set-UT2004ManagedServerName.ps1');
+  if (!await exists(script)) return;
+  let ini = target.ini || '';
+  if (!ini) {
+    const definitions = JSON.parse(await readText(path.join(config.systemDir, 'UT2004-ControlDeck-Servers.json')) || '[]');
+    const definition = (Array.isArray(definitions) ? definitions : [definitions]).find((item) => item.id === server);
+    ini = definition?.ini || '';
+  }
+  if (!ini) throw new Error('The selected server has no INI configured for its advertised name.');
+  if (!path.isAbsolute(ini)) ini = path.join(config.systemDir, ini);
+  const bots = botSetting(await readBotState(config), server);
+  await run(`& ${quote(script)} -IniPath ${quote(ini)} -BaseName ${quote(target.title || '')} -ProfileName ${quote(profile.serverLabel || profile.title || profile.id)} -Bots $${bots.supported && bots.enabled} | Out-Null`);
 }
 
 async function setMutators(config, run, server, profile, ids) {
@@ -237,7 +304,7 @@ async function setStock(config, run, server, mode, map, minutes, bots) {
   const target = config.servers.find((item) => item.id === server);
   if (!target || !stockSupported(target)) throw new Error('Stock game selection is only available for non-mod stock servers.');
   if (!config.systemDir) throw new Error('Complete setup before changing stock game settings.');
-  const catalog = await stockCatalog(config.systemDir);
+  const catalog = await stockCatalog(config.systemDir, server);
   const selection = validateStock(mode, map, minutes, catalog);
   if (bots !== undefined && !botSupport(server)) throw new Error('This server does not support player bots.');
   const script = path.join(config.systemDir, 'Set-UT2004StockMode.ps1');
@@ -288,13 +355,30 @@ function send(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-async function readBody(req) {
+async function readBody(req, limit = 4096) {
   let body = '';
   for await (const chunk of req) {
     body += chunk;
-    if (body.length > 4096) throw new Error('Request too large');
+    if (body.length > limit) throw new Error('Request too large');
   }
   return body ? JSON.parse(body) : {};
+}
+
+async function importMapImage(config, map, data) {
+  const key = mapImageName(map);
+  if (!key) throw new Error('Choose a valid map name.');
+  const catalog = await stockCatalog(config.systemDir);
+  if (!catalog.some((mode) => mode.maps.some((item) => item.toLowerCase() === key))) throw new Error('Choose an installed stock map before importing its image.');
+  if (typeof data !== 'string' || !/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new Error('Choose a PNG image exported from MapIQ.');
+  const encoded = data.slice(data.indexOf(',') + 1);
+  if (encoded.length > 2_800_000) throw new Error('Map images must be 2 MB or smaller.');
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.length < 33 || bytes.length > 2 * 1024 * 1024 || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' || bytes.subarray(12, 16).toString() !== 'IHDR') throw new Error('Choose a valid PNG image of 2 MB or smaller.');
+  const dir = imageDirectory(config);
+  await fs.mkdir(dir, { recursive: true });
+  const file = `${key}.png`;
+  await fs.writeFile(path.join(dir, file), bytes);
+  return `/images/maps/${encodeURIComponent(file)}`;
 }
 
 function allowedOrigin(req, port) {
@@ -308,7 +392,7 @@ function allowedOrigin(req, port) {
   }
 }
 
-export function createDashboardServer({ run = powershellCommand, system, config } = {}) {
+export function createDashboardServer({ run = powershellCommand, system, config, gameBotLauncher } = {}) {
   let settings = config ? Promise.resolve(config) : loadConfig().then((value) => system ? { ...value, systemDir: system } : value);
   let configStamp;
   async function currentSettings() {
@@ -335,12 +419,50 @@ export function createDashboardServer({ run = powershellCommand, system, config 
       if (url.pathname === '/api/profiles' && req.method === 'GET') {
         return send(res, 200, { profiles: current.profiles });
       }
+      if (url.pathname === '/api/gamebots' && req.method === 'GET') {
+        return send(res, 200, await gameBotsStatus(current, run));
+      }
+      if (url.pathname === '/api/gamebots' && req.method === 'POST') {
+        if (!allowedOrigin(req, current.port)) return send(res, 403, { error: 'Request origin is not allowed.' });
+        const body = await readBody(req);
+        if (!['start', 'stop'].includes(body.action) || !['server', 'bot'].includes(body.target)) return send(res, 400, { error: 'Choose a GameBots server or bot action.' });
+        const result = await controlGameBots(current, run, body.action, body.target, gameBotLauncher);
+        return send(res, 200, { ok: true, ...result });
+      }
+      if (url.pathname.startsWith('/api/maps/') && url.pathname.endsWith('/image') && req.method === 'POST') {
+        if (!allowedOrigin(req, current.port)) return send(res, 403, { error: 'Request origin is not allowed.' });
+        const map = decodeURIComponent(url.pathname.split('/')[3] || '');
+        const body = await readBody(req, 3 * 1024 * 1024);
+        const image = await importMapImage(current, map, body.data);
+        return send(res, 200, { ok: true, map, image });
+      }
+      if (url.pathname.startsWith('/images/maps/') && req.method === 'GET') {
+        const file = decodeURIComponent(url.pathname.slice('/images/maps/'.length));
+        if (!/^[A-Za-z0-9_.\[\]-]+\.(png|jpe?g|webp)$/i.test(file) || !mapImageName(file.replace(/\.(png|jpe?g|webp)$/i, ''))) return send(res, 404, { error: 'Not found.' });
+        const dir = imageDirectory(current);
+        const files = await fs.readdir(dir, { withFileTypes: true }).catch((error) => { if (error.code === 'ENOENT') return []; throw error; });
+        const match = files.find((item) => item.isFile() && item.name.toLowerCase() === file.toLowerCase())?.name;
+        if (!match) return send(res, 404, { error: 'Not found.' });
+        const content = await fs.readFile(path.join(dir, match));
+        const type = match.toLowerCase().endsWith('.png') ? 'image/png' : match.toLowerCase().endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+        res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' });
+        res.end(content);
+        return;
+      }
       if (url.pathname === '/api/custom-profiles' && req.method === 'POST') {
         if (!allowedOrigin(req, current.port)) return send(res, 403, { error: 'Request origin is not allowed.' });
         const body = await readBody(req);
         const profile = await saveCustomProfile(current, body.title, body.mutators, body.server || 'mod');
         settings = Promise.resolve({ ...current, profiles: mergeCustomProfiles(current.profiles, [...current.profiles.filter((item) => item.custom), profile]) });
         return send(res, 200, { ok: true, profile });
+      }
+      if (url.pathname.startsWith('/api/custom-profiles/') && req.method === 'PATCH') {
+        if (!allowedOrigin(req, current.port)) return send(res, 403, { error: 'Request origin is not allowed.' });
+        const body = await readBody(req);
+        const id = url.pathname.split('/')[3];
+        const result = await renameSavedCustomProfile(current, run, id, body.title, body.server, body.restart === true);
+        settings = Promise.resolve({ ...current, profiles: current.profiles.map((profile) => profile.id === id ? result.profile : profile) });
+        return send(res, 200, { ok: true, ...result });
       }
       if (url.pathname === '/api/discovery' && req.method === 'GET') {
         const root = url.searchParams.get('root') || current.systemDir;
@@ -376,7 +498,7 @@ export function createDashboardServer({ run = powershellCommand, system, config 
         if (!current.servers.some((item) => item.id === server)) return send(res, 404, { error: 'Unknown server.' });
         if (parts[4] === 'mutators') {
           const profile = url.searchParams.get('profile') || (server === 'mod' ? (await readText(path.join(current.systemDir, current.profileStateFile))).trim() || 'Chaos' : '');
-          return send(res, 200, await getMutators(current, server, profile));
+          return send(res, 200, await getMutators(current, server, profile, url.searchParams.get('wizard') === '1'));
         }
         if (parts[4] === 'stats') {
           const target = current.servers.find((item) => item.id === server);
@@ -387,11 +509,11 @@ export function createDashboardServer({ run = powershellCommand, system, config 
         if (parts[4] === 'stock') {
           const target = current.servers.find((item) => item.id === server);
           if (!stockSupported(target)) return send(res, 400, { error: 'Stock game selection is not available for this server.' });
-          const modes = await stockCatalog(current.systemDir);
+          const modes = await stockCatalog(current.systemDir, server);
           const stockState = await readStockState(current);
           const currentMode = stockState[server] ? stockSetting(stockState, server) : { mode: 'deathmatch', map: modes[0]?.defaultMap || '', minutes: 10 };
           const bots = botSetting(await readBotState(current), server);
-          return send(res, 200, { server, modes, current: currentMode, bots });
+          return send(res, 200, { server, modes, current: currentMode, bots, images: await mapImages(imageDirectory(current)) });
         }
       }
       if (url.pathname.startsWith('/api/servers/') && req.method === 'POST' && url.pathname.endsWith('/profiles')) {
@@ -399,6 +521,13 @@ export function createDashboardServer({ run = powershellCommand, system, config 
         const server = url.pathname.split('/')[3];
         const body = await readBody(req);
         const profile = await addServerProfile(current, server, body.profile);
+        return send(res, 200, { ok: true, server, profile });
+      }
+      if (url.pathname.startsWith('/api/servers/') && req.method === 'DELETE' && url.pathname.split('/')[4] === 'profiles') {
+        if (!allowedOrigin(req, current.port)) return send(res, 403, { error: 'Request origin is not allowed.' });
+        const parts = url.pathname.split('/');
+        const server = parts[3];
+        const profile = await deleteServerProfile(current, server, parts[5]);
         return send(res, 200, { ok: true, server, profile });
       }
       if (url.pathname.startsWith('/api/servers/') && req.method === 'POST' && url.pathname.endsWith('/stock')) {

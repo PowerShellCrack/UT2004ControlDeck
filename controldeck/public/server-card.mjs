@@ -8,7 +8,7 @@ export function presetMatches(selection, preset) {
 }
 
 export function mutatorGroups(items) {
-  const order = ['Weapons','Gore & corpses','Movement','Player appearance','Game rules','Progression','Vehicles','HUD & interface','Other'];
+  const order = ['Weapons','Gore & corpses','Life & death','Movement','Player appearance','Game rules','Map rotation','Progression','Vehicles','HUD & interface','External bots','Other'];
   const groups = new Map();
   for (const item of items) {
     const type = item.type || item.group || 'Other';
@@ -22,9 +22,9 @@ export function renderMutatorCatalog(items, selection, supported, conflicts = []
   if (!items.length) return '<p class="manage-note">No mutators match this search.</p>';
   const render = (item) => {
     const selected = selection.has(item.id);
-    const conflict = conflicts.find((group) => group.ids.includes(item.id) && group.ids.some((id) => id !== item.id && selection.has(id)));
+    const conflict = conflicts.find((group) => group.ids.includes(item.id) && (!group.requires || group.requires.some((id) => selection.has(id))) && group.ids.some((id) => id !== item.id && selection.has(id)));
     const names = conflict?.ids.filter((id) => id !== item.id && selection.has(id)).map((id) => catalog.find((entry) => entry.id === id)?.name || id).join(', ');
-    return `<label class="mutator-row${conflict ? ' conflict' : ''}"><input type="checkbox" value="${escape(item.id)}" ${selected ? 'checked' : ''} ${supported && (!conflict || selected) ? '' : 'disabled'}><span><strong>${escape(item.name)}</strong><small>${escape(item.group)} · ${escape(item.id)}</small><em>${escape(item.description || 'No description provided.')}</em>${conflict ? `<em class="mutator-conflict">Conflicts with ${escape(names)}.</em>` : ''}</span></label>`;
+    return `<label class="mutator-row${conflict ? ' conflict' : ''}"><input type="checkbox" value="${escape(item.id)}" ${selected ? 'checked' : ''} ${supported && !item.external && (!conflict || selected) ? '' : 'disabled'}><span><strong>${escape(item.name)}</strong><small>${escape(item.group)} · ${escape(item.id)}</small><em>${escape(item.description || 'No description provided.')}</em>${item.external ? '<em class="mutator-conflict">Use the External Bots panel below instead.</em>' : ''}${conflict ? `<em class="mutator-conflict">Conflicts with ${escape(names)}.</em>` : ''}</span></label>`;
   };
   if (view === 'list') return [...items].sort((a,b) => a.name.localeCompare(b.name)).map(render).join('');
   return mutatorGroups(items).map((group) => `<section class="mutator-group"><h3>${escape(group.name)} <small>${group.items.length}</small></h3>${group.items.map(render).join('')}</section>`).join('');

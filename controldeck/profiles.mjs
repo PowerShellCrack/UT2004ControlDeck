@@ -110,17 +110,36 @@ export function assignServerProfile(state, server, profileId, profiles) {
   return next;
 }
 
+export function removeServerProfile(state, server, profileId, profiles, activeMod = '') {
+  const current = serverProfileState(server, state, profiles, activeMod);
+  if (!current.saved.includes(profileId)) throw new CustomProfileError('This mod is not saved to the selected server.');
+  if (current.active === profileId) throw new CustomProfileError('A running mod cannot be removed. Start another mod first.');
+  if (server.mod && profiles.some((profile) => profile.id === profileId && profile.mod?.toLowerCase() === server.mod.toLowerCase())) throw new CustomProfileError('This mod is fixed on its dedicated server and cannot be removed.');
+  const previous = state[server.id] || {};
+  return { ...state, [server.id]: { ...previous, saved: current.saved.filter((id) => id !== profileId), active: previous.active ?? null } };
+}
+
 export class CustomProfileError extends Error {
   constructor(message) { super(message); this.status = 400; }
 }
 
-export function createCustomProfile(title, mutators, existing) {
+function customTitle(title, existing, currentId = '') {
   if (typeof title !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9 _'-]{0,39}$/.test(title.trim())) throw new CustomProfileError('Enter a mod name from 1 to 40 letters, numbers, spaces, hyphens, apostrophes or underscores.');
   title = title.trim();
   const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   if (!slug) throw new CustomProfileError('The mod name must contain a letter or number.');
   const id = `Custom-${slug}`;
-  if (existing.some((profile) => profile.id.toLowerCase() === id.toLowerCase() || profile.title.toLowerCase() === title.toLowerCase())) throw new CustomProfileError('A profile with that name already exists. Choose a different name.');
+  if (existing.some((profile) => profile.id !== currentId && (profile.id.toLowerCase() === id.toLowerCase() || profile.title.toLowerCase() === title.toLowerCase()))) throw new CustomProfileError('A profile with that name already exists. Choose a different name.');
+  return { id, title };
+}
+
+export function createCustomProfile(title, mutators, existing) {
+  const named = customTitle(title, existing);
   if (!Array.isArray(mutators) || !mutators.length) throw new CustomProfileError('Choose at least one mutator for the custom mod.');
-  return customProfile(id, title, mutators);
+  return customProfile(named.id, named.title, mutators);
+}
+
+export function renameCustomProfile(profile, title, existing) {
+  if (!profile?.custom) throw new CustomProfileError('Only custom mods can be renamed.');
+  return customProfile(profile.id, customTitle(title, existing, profile.id).title, profile.mutators);
 }

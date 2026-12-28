@@ -66,6 +66,9 @@
             <CheckBox x:Name="ReplaceTasks" Content="Replace existing selected tasks (backup XML first)"/>
             <CheckBox x:Name="StartServers" Content="Start selected game servers after installation"/>
             <CheckBox x:Name="StartDashboard" Content="Start the dashboard service after installation (do not open a browser)" IsChecked="True"/>
+            <CheckBox x:Name="MapImages" Content="Generate map screenshots from installed UT2004 maps (downloads verified UEViewer if missing)" IsChecked="True"/>
+            <TextBlock Margin="0,4,0,4">Optional offline UEViewer ZIP (official Windows archive)</TextBlock>
+            <DockPanel><Button x:Name="BtnMapImages" DockPanel.Dock="Right" Content="BROWSE"/><TextBox x:Name="MapImagesArchive"/></DockPanel>
             <CheckBox x:Name="EnableWebAdmin" Content="Enable local WebAdmin on TCP 8080 / 8081 / 8082"/>
             <TextBlock Margin="0,8,0,4">WebAdmin password (stored in game INIs, not dashboard config; reuses existing private password if set)</TextBlock><PasswordBox x:Name="WebAdminPassword"/>
             <TextBlock Margin="0,10,0,4">Optional offline Node.js ZIP (official Windows x64 archive)</TextBlock>

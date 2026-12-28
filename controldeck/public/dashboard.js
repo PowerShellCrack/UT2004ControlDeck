@@ -9,6 +9,9 @@ const confirm = document.querySelector('#confirm');
 const stockConfirm = document.querySelector('#stock-confirm');
 const botConfirm = document.querySelector('#bot-confirm');
 const customDialog = document.querySelector('#custom-dialog');
+const mutatorConfirm = document.querySelector('#mutator-confirm');
+const removeConfirm = document.querySelector('#remove-confirm');
+const renameDialog = document.querySelector('#rename-dialog');
 const addProfileDialog = document.querySelector('#add-profile-dialog');
 const setup = document.querySelector('#setup');
 let profiles = [];
@@ -22,8 +25,17 @@ let managedTab = 'mutators';
 let mutatorData = null;
 let mutatorSelection = new Set();
 let mutatorRequest = 0;
-let freshCustom = false;
-let customMutators = [];
+let wizardStep = 1;
+let wizardServer = '';
+let wizardData = null;
+let wizardSelection = new Set();
+let wizardLoading = false;
+let wizardBusy = false;
+let wizardSavedProfile = null;
+let wizardRequest = 0;
+let mutatorPending = null;
+let removePending = null;
+let renamePending = null;
 let stockData = null;
 let stockRequest = 0;
 const stockBotChoices = new Map();
@@ -33,6 +45,10 @@ const webCredentials = new Map();
 let setupOpened = false;
 let discovery = null;
 const botChoices = new Map();
+let gameBotsData = null;
+let gameBotsBusy = false;
+let gameBotsLoading = false;
+let gameBotsError = '';
 
 const icons = {
   bolt: '<path d="M13 2 4 14h7l-1 8 10-13h-7z"/>',
@@ -137,13 +153,18 @@ function updateSelection() {
   const key = botKey(selectedServer, selected);
   checkbox.checked = botChoices.has(key) ? botChoices.get(key) : Boolean(bots?.enabled);
   document.querySelector('#deploy-bots-hint').textContent = bots?.supported ? '6 total players' : 'Not supported for this mode';
-  document.querySelector('#deploy-title').textContent = profile ? profile.title : 'SELECT A PROFILE';
+  document.querySelector('#deploy-title').textContent = profile ? profile.title : 'SELECT A MOD';
   document.querySelector('#deploy-detail').textContent = profile ? `${profile.detail}${target ? `  /  Target: ${target.title}.` : ''}${target?.profileState?.active === profile.id ? '  /  Currently running.' : ''}` : target ? `Choose a saved mod for ${target.title}.` : 'Choose a server above to see its saved mods.';
   document.querySelector('#deploy-client').innerHTML = renderClientInfo(profile, target?.port);
   const botChanged = Boolean(bots?.supported && checkbox.checked !== Boolean(bots.enabled));
   const saved = target?.profileState?.saved.includes(profile?.id);
+  document.querySelector('#edit-selected').disabled = !profile || profile.standalone || !target?.profileState?.deployable;
+  document.querySelector('#rename-profile').disabled = !profile?.custom || busy;
+  const removable = Boolean(profile && saved && target?.profileState?.active !== profile.id && target?.profileState?.deployable);
+  document.querySelector('#remove-profile').disabled = busy || !removable;
+  document.querySelector('#remove-profile').title = profile && target?.profileState?.active === profile.id ? 'A running mod cannot be removed. Start another mod first.' : 'Remove this mod from this server’s list only; installed files are kept.';
   deploy.disabled = busy || !target?.profileState?.deployable || !profile || !saved || profile.switchable === false || (selectedServer === 'mod' && state?.switchingAvailable === false) || (target?.profileState?.active === profile.id && !botChanged);
-  deploy.innerHTML = profile && target?.profileState?.active === profile.id && botChanged ? 'APPLY BOT SETTING <span aria-hidden="true">➜</span>' : 'DEPLOY PROFILE <span aria-hidden="true">➜</span>';
+  deploy.innerHTML = profile && target?.profileState?.active === profile.id && botChanged ? 'APPLY BOT SETTING <span aria-hidden="true">➜</span>' : 'START SELECTED MOD <span aria-hidden="true">➜</span>';
   restart.disabled = busy || !target;
   renderProfiles();
 }
@@ -178,12 +199,58 @@ async function refresh() {
   }
 }
 
-async function request(endpoint, body) {
-  const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+async function request(endpoint, body, method = 'POST') {
+  const response = await fetch(endpoint, { method, headers: { 'Content-Type': 'application/json' }, ...(method === 'DELETE' ? {} : { body: JSON.stringify(body || {}) }) });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Request failed.');
   return data;
 }
+
+function renderGameBots() {
+  const data = gameBotsData;
+  document.querySelector('#gamebots-server-status').textContent = data ? (data.ready ? 'READY' : data.server ? 'STARTING / WAIT FOR PORTS' : 'STOPPED') : 'CHECKING';
+  document.querySelector('#gamebots-bot-status').textContent = data ? (data.bot ? 'RUNNING / JAVA PROCESS' : 'STOPPED') : 'CHECKING';
+  document.querySelector('#gamebots-start-server').disabled = gameBotsBusy || !data?.installed.server || data.server;
+  document.querySelector('#gamebots-stop-server').disabled = gameBotsBusy || !data?.server || data.bot;
+  document.querySelector('#gamebots-start-bot').disabled = gameBotsBusy || !data?.installed.bot || !data.installed.java || !data.ready || data.bot;
+  document.querySelector('#gamebots-stop-bot').disabled = gameBotsBusy || !data?.bot;
+  document.querySelector('#gamebots-refresh').disabled = gameBotsBusy || gameBotsLoading;
+  if (gameBotsError) document.querySelector('#gamebots-message').textContent = gameBotsError;
+  else if (data) document.querySelector('#gamebots-message').textContent = !data.installed.server ? 'Separate GameBots server files are missing. Install GameBots2004 and its dedicated launcher/INI first.' : !data.installed.bot || !data.installed.java ? 'The Java bot files or bundled Java 8 are missing. The separate server can still be started.' : data.bot ? `Java bot process running. If it does not join, check ${data.log}. Stop the bot before stopping its server.` : data.ready ? 'Server ready. Click START BOT to launch the UT2 Human-like bot.' : data.server ? 'Server process found; waiting for the game and bot ports to open.' : 'Start the separate server first; your other servers will not restart.';
+}
+
+async function refreshGameBots() {
+  if (gameBotsLoading) return;
+  gameBotsLoading = true;
+  renderGameBots();
+  try {
+    const response = await fetch('/api/gamebots', { cache: 'no-store' });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Could not read GameBots status.');
+    gameBotsData = data;
+    gameBotsError = '';
+  } catch (error) { gameBotsError = error.message; }
+  finally { gameBotsLoading = false; renderGameBots(); }
+}
+
+async function controlGameBots(action, target) {
+  if (gameBotsBusy) return;
+  gameBotsBusy = true;
+  renderGameBots();
+  try {
+    await request('/api/gamebots', { action, target });
+    setNotice(`${target === 'server' ? 'GameBots server' : 'UT2 Human-like bot'} ${action === 'start' ? 'start' : 'stop'} requested. Your other servers were not changed.`);
+    await refreshGameBots();
+    setTimeout(refreshGameBots, 1200);
+  } catch (error) { setNotice(error.message, true); }
+  finally { gameBotsBusy = false; renderGameBots(); }
+}
+
+document.querySelector('#gamebots-refresh').addEventListener('click', refreshGameBots);
+document.querySelector('#gamebots-start-server').addEventListener('click', () => controlGameBots('start', 'server'));
+document.querySelector('#gamebots-stop-server').addEventListener('click', () => controlGameBots('stop', 'server'));
+document.querySelector('#gamebots-start-bot').addEventListener('click', () => controlGameBots('start', 'bot'));
+document.querySelector('#gamebots-stop-bot').addEventListener('click', () => controlGameBots('stop', 'bot'));
 
 async function openSetup() {
   document.querySelector('#setup-root').value = state?.systemDir || '';
@@ -266,17 +333,16 @@ function renderMutators() {
 async function loadMutators() {
   if (!managedServer) return;
   const requestId = ++mutatorRequest;
-  const profile = managedServer === 'mod' ? (selected || state?.selectedProfile || state?.activeProfile || 'Chaos') : freshCustom ? 'Stock' : selected || '';
+  const profile = managedServer === 'mod' ? (selected || state?.selectedProfile || state?.activeProfile || 'Chaos') : selected || '';
   const response = await fetch(`/api/servers/${managedServer}/mutators?profile=${encodeURIComponent(profile)}`);
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Could not load mutators.');
   if (requestId !== mutatorRequest) return;
   mutatorData = data;
-  mutatorSelection = new Set(freshCustom ? [] : data.active || []);
-  if (freshCustom) freshCustom = false;
+  mutatorSelection = new Set(data.active || []);
   const preview = managedServer === 'mod' && selected && state?.activeProfile && selected !== state.activeProfile;
   const stockPreview = managedServer !== 'mod' && selected && profile && profile !== state?.servers.find((server) => server.id === managedServer)?.profileState?.active;
-  document.querySelector('#mutator-message').textContent = data.supported ? (preview || stockPreview ? `Previewing ${profile}. Deploy this profile before applying mutator changes; the running server is unchanged.` : 'Choose a tested preset, or search and select individual mutators. Applying restarts only this server.') : 'This server uses a standalone mod or its own mutator system. Stock mutator overrides are not available here.';
+  document.querySelector('#mutator-message').textContent = data.supported ? (preview || stockPreview ? `Previewing ${profile}. Click START SELECTED MOD before applying changes; the running server is unchanged.` : 'Check mutators to add them; uncheck to remove them. APPLY & RESTART SERVER changes only this server.') : 'This mod has its own rules. Stock mutators cannot be changed here.';
   const groups = mutatorGroups(data.catalog).map((group) => group.name);
   document.querySelector('#mutator-group').innerHTML = '<option value="">All types</option>' + groups.map((group) => `<option value="${escape(group)}">${escape(group)}</option>`).join('');
   document.querySelector('#preset-list').innerHTML = data.presets.map((preset) => `<button class="preset" type="button" data-preset="${escape(preset.id)}"><strong>${escape(preset.name)}</strong><small>${escape(preset.description)}</small></button>`).join('');
@@ -288,6 +354,84 @@ function renderStats(data) {
   for (const player of data.players || []) rows.set(player.name, { ...player });
   for (const stat of data.stats || []) rows.set(stat.name, { ...(rows.get(stat.name) || {}), ...stat });
   document.querySelector('#stats-rows').innerHTML = [...rows.values()].map((row) => `<tr><td>${escape(row.name)}</td><td>${row.ping ?? '—'}</td><td>${row.score ?? '—'}</td><td>${row.kills ?? '—'}</td><td>${row.deaths ?? '—'}</td><td>${row.suicides ?? '—'}</td><td>${row.sprees ?? '—'}</td><td>${row.multiKills ?? '—'}</td></tr>`).join('') || '<tr><td colspan="8">No players or stats are currently available.</td></tr>';
+}
+
+function renderWizard() {
+  for (const step of [1,2,3]) {
+    document.querySelector(`#wizard-step-${step}`).hidden = wizardStep !== step;
+    document.querySelector(`[data-wizard-step="${step}"]`).classList.toggle('active', wizardStep === step);
+  }
+  document.querySelector('#wizard-back').hidden = wizardStep === 1;
+  document.querySelector('#wizard-next').hidden = wizardStep === 3;
+  document.querySelector('#wizard-next').textContent = wizardStep === 1 ? 'NEXT: CHOOSE MUTATORS' : 'NEXT: REVIEW';
+  document.querySelector('#wizard-next').disabled = wizardBusy || (wizardStep === 1 && (!document.querySelector('#custom-name').value.trim() || wizardLoading)) || (wizardStep === 2 && !wizardSelection.size);
+  document.querySelector('#custom-save').hidden = wizardStep !== 3;
+  document.querySelector('#wizard-save-start').hidden = wizardStep !== 3;
+  document.querySelector('#custom-save').disabled = wizardBusy || !wizardSelection.size;
+  document.querySelector('#wizard-save-start').disabled = wizardBusy || !wizardSelection.size;
+  const catalog = wizardData?.catalog || [];
+  const search = document.querySelector('#wizard-search').value.toLowerCase();
+  const items = catalog.filter((item) => `${item.name} ${item.id} ${item.description}`.toLowerCase().includes(search));
+  document.querySelector('#wizard-count').textContent = `${wizardSelection.size} selected`;
+  document.querySelector('#wizard-mutators').innerHTML = wizardLoading ? '<p class="manage-note">Loading installed mutators...</p>' : renderMutatorCatalog(items, wizardSelection, Boolean(wizardData?.supported), wizardData?.conflicts || [], 'type', catalog);
+  document.querySelector('#wizard-presets').innerHTML = (wizardData?.presets || []).map((preset) => `<button class="preset ${presetMatches(wizardSelection, preset) ? 'active' : ''}" type="button" data-wizard-preset="${escape(preset.id)}"><strong>${escape(preset.name)}</strong><small>${escape(preset.description)}</small></button>`).join('');
+  document.querySelector('#wizard-review-title').textContent = document.querySelector('#custom-name').value.trim() || 'Your custom mod';
+  document.querySelector('#wizard-review').innerHTML = [...wizardSelection].map((id) => `<li>${escape(catalog.find((item) => item.id === id)?.name || id)}</li>`).join('');
+}
+
+async function openWizard(initial = []) {
+  const target = state?.servers.find((server) => server.id === selectedServer);
+  if (!target?.profileState?.deployable) { setNotice('Select a stock-compatible server before creating a custom mod.', true); return; }
+  wizardServer = selectedServer;
+  wizardStep = 1;
+  wizardData = null;
+  wizardSelection = new Set(initial);
+  wizardSavedProfile = null;
+  wizardLoading = true;
+  const requestId = ++wizardRequest;
+  document.querySelector('#custom-name').value = '';
+  document.querySelector('#wizard-search').value = '';
+  document.querySelector('#custom-error').textContent = '';
+  document.querySelector('#wizard-server').textContent = `For ${target.title}. Saving does not restart it.`;
+  renderWizard();
+  customDialog.showModal();
+  document.querySelector('#custom-name').focus();
+  try {
+    const response = await fetch(`/api/servers/${wizardServer}/mutators?profile=Stock&wizard=1`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Could not load installed mutators.');
+    if (requestId !== wizardRequest) return;
+    wizardData = data;
+    if (!data.supported) throw new Error('This server does not support stock mutators. Choose a stock-compatible server.');
+  } catch (error) {
+    if (requestId === wizardRequest) document.querySelector('#custom-error').textContent = error.message;
+  } finally {
+    if (requestId === wizardRequest) { wizardLoading = false; renderWizard(); }
+  }
+}
+
+async function saveWizard(start = false) {
+  if (wizardBusy || !wizardSelection.size) return;
+  const name = document.querySelector('#custom-name').value.trim();
+  if (!name) { wizardStep = 1; renderWizard(); document.querySelector('#custom-name').focus(); return; }
+  wizardBusy = true;
+  renderWizard();
+  try {
+    if (!wizardSavedProfile) {
+      const data = await request('/api/custom-profiles', { title: name, mutators: [...wizardSelection], server: wizardServer });
+      wizardSavedProfile = data.profile;
+      profiles = [...profiles.filter((profile) => profile.id !== data.profile.id), data.profile];
+    }
+    if (start) await request('/api/switch', { server: wizardServer, profile: wizardSavedProfile.id });
+    selectedServer = wizardServer;
+    selected = wizardSavedProfile.id;
+    selectedByServer.set(selectedServer, selected);
+    customDialog.close();
+    setNotice(start ? `Saved and started ${wizardSavedProfile.title} on ${state?.servers.find((server) => server.id === wizardServer)?.title || wizardServer}.` : `Saved ${wizardSavedProfile.title}. It is in this server's list; click START SELECTED MOD when ready.`);
+    await refresh();
+  } catch (error) {
+    document.querySelector('#custom-error').textContent = wizardSavedProfile && start ? `Saved, but could not start: ${error.message}` : error.message;
+  } finally { wizardBusy = false; renderWizard(); }
 }
 
 async function loadStats() {
@@ -327,6 +471,7 @@ function renderStockMaps(preferred = '') {
   select.innerHTML = upgraded.size ? `<optgroup label="Bot Upgrade (BU)">${[...upgraded].map(option).join('')}</optgroup>${original.length ? `<optgroup label="Original maps">${original.map(option).join('')}</optgroup>` : ''}` : original.map(option).join('');
   if (preferred && mode?.maps.includes(preferred)) select.value = preferred;
   else if (mode?.defaultMap) select.value = mode.defaultMap;
+  renderMapPreview(select.value);
   document.querySelector('#apply-stock').disabled = !mode?.maps.length;
   const hint = document.querySelector('#stock-map-hint');
   const link = document.querySelector('#stock-map-link');
@@ -335,9 +480,20 @@ function renderStockMaps(preferred = '') {
     link.href = mode.botUpgrade.url;
     link.hidden = false;
   } else {
-    hint.textContent = mode ? 'No Bot Upgrade pack is published for this game type.' : '';
+    hint.textContent = mode?.note || (mode ? 'No Bot Upgrade pack is published for this game type.' : '');
     link.hidden = true;
   }
+}
+
+function renderMapPreview(map) {
+  const image = document.querySelector('#map-preview-image');
+  const caption = document.querySelector('#map-preview-caption');
+  const url = stockData?.images?.[map?.toLowerCase()];
+  image.hidden = !url;
+  if (url) { image.src = `${url}?v=${Date.now()}`; image.alt = `${map} map preview`; }
+  else { image.removeAttribute('src'); image.alt = ''; }
+  caption.textContent = url ? map : 'No preview yet. Export a PNG from MapIQ, then import it for this map.';
+  document.querySelector('#import-map-image').disabled = !map;
 }
 
 async function loadStock() {
@@ -407,6 +563,23 @@ document.querySelectorAll('[data-tab]').forEach((button) => button.addEventListe
   showManageTab(button.dataset.tab);
 }));
 document.querySelector('#stock-mode').addEventListener('change', () => renderStockMaps());
+document.querySelector('#stock-map').addEventListener('change', (event) => renderMapPreview(event.target.value));
+document.querySelector('#import-map-image').addEventListener('click', () => document.querySelector('#map-image-file').click());
+document.querySelector('#map-image-file').addEventListener('change', async (event) => {
+  const file = event.target.files?.[0];
+  const map = document.querySelector('#stock-map').value;
+  event.target.value = '';
+  if (!file || !map) return;
+  if (file.size > 2 * 1024 * 1024) { setNotice('Map images must be 2 MB or smaller.', true); return; }
+  try {
+    const data = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(new Error('Could not read the image.')); reader.readAsDataURL(file); });
+    const result = await request(`/api/maps/${encodeURIComponent(map)}/image`, { data });
+    stockData.images ||= {};
+    stockData.images[map.toLowerCase()] = result.image;
+    renderMapPreview(map);
+    setNotice(`Preview saved for ${map}.`);
+  } catch (error) { setNotice(error.message, true); }
+});
 document.querySelector('#stock-bots').addEventListener('change', (event) => {
   if (managedServer) stockBotChoices.set(managedServer, event.target.checked);
   renderStockBotButton();
@@ -483,47 +656,57 @@ document.querySelector('#preset-list').addEventListener('click', (event) => {
 });
 document.querySelector('#apply-mutators').addEventListener('click', async () => {
   if (!managedServer || !mutatorData?.supported || busy) return;
-  if (!window.confirm(`Apply ${mutatorSelection.size} mutator(s) to ${managedServer}? This restarts only that server.`)) return;
+  mutatorPending = { server: managedServer, profile: mutatorData.profile, ids: [...mutatorSelection] };
+  const title = state?.servers.find((server) => server.id === managedServer)?.title || managedServer;
+  document.querySelector('#mutator-confirm-text').textContent = `Apply ${mutatorPending.ids.length} mutator(s) to ${title}? This restarts only that server and disconnects its current players.`;
+  mutatorConfirm.returnValue = '';
+  mutatorConfirm.showModal();
+});
+mutatorConfirm.addEventListener('close', async () => {
+  if (mutatorConfirm.returnValue !== 'confirm' || !mutatorPending) return;
+  const pending = mutatorPending;
+  mutatorPending = null;
   busy = true; renderMutators();
   try {
-    await request(`/api/servers/${managedServer}/mutators`, { profile: mutatorData.profile, mutators: [...mutatorSelection] });
+    await request(`/api/servers/${pending.server}/mutators`, { profile: pending.profile, mutators: pending.ids });
     setNotice('Mutators saved. The selected server is restarting.');
     await loadMutators();
   } catch (error) { setNotice(error.message, true); }
   finally { busy = false; renderMutators(); }
 });
-document.querySelector('#new-custom').addEventListener('click', () => {
-  const target = state?.servers.find((server) => server.id === selectedServer);
-  if (!target?.profileState?.deployable) { setNotice('Select a stock-compatible server before creating a custom mod.', true); return; }
-  if (selectedServer === 'mod') selected = 'Stock';
-  freshCustom = true;
-  updateSelection();
-  openManage(selectedServer, 'mutators').catch((error) => setNotice(error.message, true));
-});
-document.querySelector('#save-custom').addEventListener('click', () => {
-  if (!mutatorData?.supported || !mutatorSelection.size) return;
-  customMutators = [...mutatorSelection];
-  document.querySelector('#custom-name').value = '';
-  document.querySelector('#custom-summary').textContent = `Save ${customMutators.length} selected mutator(s) as a stock-client mod. Saving does not restart any server.`;
-  document.querySelector('#custom-error').textContent = '';
-  customDialog.showModal();
-});
+document.querySelector('#new-custom').addEventListener('click', () => openWizard());
+document.querySelector('#save-custom').addEventListener('click', () => { if (mutatorData?.supported && mutatorSelection.size) openWizard([...mutatorSelection]); });
 document.querySelector('#custom-cancel').addEventListener('click', () => customDialog.close());
+document.querySelector('#custom-name').addEventListener('input', renderWizard);
+document.querySelector('#wizard-search').addEventListener('input', renderWizard);
+document.querySelector('#wizard-next').addEventListener('click', () => {
+  if (wizardStep === 1) {
+    if (!document.querySelector('#custom-name').reportValidity()) return;
+    if (wizardLoading) return;
+    if (!wizardData?.supported) { document.querySelector('#custom-error').textContent = 'Installed mutators could not be loaded. Close and reopen the wizard to retry.'; return; }
+  }
+  if (wizardStep === 2 && !wizardSelection.size) return;
+  wizardStep = Math.min(3, wizardStep + 1);
+  renderWizard();
+});
+document.querySelector('#wizard-back').addEventListener('click', () => { wizardStep = Math.max(1, wizardStep - 1); renderWizard(); });
+document.querySelector('#wizard-presets').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-wizard-preset]');
+  const preset = wizardData?.presets.find((item) => item.id === button?.dataset.wizardPreset);
+  if (preset) { wizardSelection = new Set(preset.mutators); renderWizard(); }
+});
+document.querySelector('#wizard-mutators').addEventListener('change', (event) => {
+  if (event.target.type !== 'checkbox') return;
+  const scroll = document.querySelector('#wizard-mutators').scrollTop;
+  if (event.target.checked) wizardSelection.add(event.target.value); else wizardSelection.delete(event.target.value);
+  renderWizard();
+  document.querySelector('#wizard-mutators').scrollTop = scroll;
+});
+document.querySelector('#wizard-save-start').addEventListener('click', () => saveWizard(true));
 document.querySelector('#custom-form').addEventListener('submit', async (event) => {
   event.preventDefault();
-  const button = document.querySelector('#custom-save');
-  button.disabled = true;
-  try {
-    const data = await request('/api/custom-profiles', { title: document.querySelector('#custom-name').value, mutators: customMutators, server: selectedServer });
-    profiles = [...profiles.filter((profile) => profile.id !== data.profile.id), data.profile];
-    selected = data.profile.id;
-    selectedByServer.set(selectedServer, selected);
-    customDialog.close();
-    setNotice(`Saved ${data.profile.title} to ${state?.servers.find((server) => server.id === selectedServer)?.title || selectedServer}. Click DEPLOY PROFILE to start it.`);
-    await refresh();
-    if (managedServer && managedTab === 'mutators') await loadMutators();
-  } catch (error) { document.querySelector('#custom-error').textContent = error.message; }
-  finally { button.disabled = false; }
+  if (wizardStep < 3) { document.querySelector('#wizard-next').click(); return; }
+  await saveWizard(false);
 });
 document.querySelector('#add-profile').addEventListener('click', () => {
   const target = state?.servers.find((server) => server.id === selectedServer);
@@ -543,7 +726,7 @@ document.querySelector('#add-profile-form').addEventListener('submit', async (ev
     selectedByServer.set(server, profile);
     selected = profile;
     addProfileDialog.close();
-    setNotice('Mod saved to the selected server. Deploy it when ready.');
+    setNotice('Added to this server’s list. Click START SELECTED MOD when ready.');
     await refresh();
   } catch (error) { document.querySelector('#add-profile-error').textContent = error.message; }
 });
@@ -570,6 +753,62 @@ profilesElement.addEventListener('click', (event) => {
 });
 
 document.querySelector('#refresh').addEventListener('click', refresh);
+document.querySelector('#edit-selected').addEventListener('click', () => { if (selectedServer) openManage(selectedServer, 'mutators').catch((error) => setNotice(error.message, true)); });
+document.querySelector('#rename-profile').addEventListener('click', () => {
+  const profile = profiles.find((item) => item.id === selected);
+  const target = state?.servers.find((server) => server.id === selectedServer);
+  if (!profile?.custom || !target) return;
+  renamePending = { server: target.id, profile: profile.id, active: target.profileState?.active === profile.id };
+  document.querySelector('#rename-name').value = profile.title;
+  document.querySelector('#rename-error').textContent = '';
+  document.querySelector('#rename-restart-choice').hidden = !renamePending.active;
+  document.querySelector('#rename-restart').checked = false;
+  renameDialog.showModal();
+  document.querySelector('#rename-name').focus();
+  document.querySelector('#rename-name').select();
+});
+document.querySelector('#rename-cancel').addEventListener('click', () => renameDialog.close());
+document.querySelector('#rename-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!renamePending) return;
+  const pending = renamePending;
+  const button = document.querySelector('#rename-save');
+  button.disabled = true;
+  try {
+    const data = await request(`/api/custom-profiles/${pending.profile}`, { title: document.querySelector('#rename-name').value, server: pending.server, restart: document.querySelector('#rename-restart').checked }, 'PATCH');
+    profiles = profiles.map((profile) => profile.id === data.profile.id ? data.profile : profile);
+    renameDialog.close();
+    setNotice(`Renamed to ${data.profile.title}.${data.restarted ? ' The selected server is restarting.' : pending.active ? ' Restart this server to update its in-game name.' : ''}`);
+    await refresh();
+  } catch (error) { document.querySelector('#rename-error').textContent = error.message; }
+  finally { button.disabled = false; }
+});
+document.querySelector('#remove-profile').addEventListener('click', () => {
+  const profile = profiles.find((item) => item.id === selected);
+  const target = state?.servers.find((server) => server.id === selectedServer);
+  if (!profile || !target || target.profileState?.active === profile.id || !target.profileState?.saved.includes(profile.id)) return;
+  removePending = { server: target.id, profile: profile.id, title: profile.title, serverTitle: target.title };
+  document.querySelector('#remove-confirm-text').textContent = `Remove ${profile.title} from ${target.title}'s Saved Mods list? This does not restart the server or delete installed files. You can add it again from ADD AVAILABLE MOD.`;
+  removeConfirm.returnValue = '';
+  removeConfirm.showModal();
+});
+removeConfirm.addEventListener('close', async () => {
+  if (removeConfirm.returnValue !== 'confirm' || !removePending) return;
+  const pending = removePending;
+  removePending = null;
+  busy = true;
+  updateSelection();
+  try {
+    await request(`/api/servers/${pending.server}/profiles/${pending.profile}`, {}, 'DELETE');
+    if (selectedServer === pending.server && selected === pending.profile) {
+      selected = null;
+      selectedByServer.delete(pending.server);
+    }
+    setNotice(`Removed ${pending.title} from ${pending.serverTitle}. Installed files were kept.`);
+    await refresh();
+  } catch (error) { setNotice(error.message, true); }
+  finally { busy = false; updateSelection(); }
+});
 document.querySelector('#deploy-bots').addEventListener('change', (event) => {
   if (selected) botChoices.set(botKey(selectedServer, selected), event.target.checked);
   updateSelection();
@@ -581,8 +820,8 @@ deploy.addEventListener('click', async () => {
   const target = state?.servers.find((server) => server.id === selectedServer);
   const bots = selectedServer === 'mod' ? state?.bots?.mod?.[selected] : target?.bots;
   const enabled = Boolean(document.querySelector('#deploy-bots').checked);
-  document.querySelector('#confirm-title').textContent = target?.profileState?.active === selected ? 'UPDATE BOT SETTING?' : `DEPLOY ${profile.title.toUpperCase()}?`;
-  document.querySelector('#confirm-text').textContent = `Deploy to ${target?.title || selectedServer}. This restarts only that server and disconnects its current players. ${bots?.supported ? `Bots: ${enabled ? 'ON (6 total players)' : 'OFF'}. ` : ''}${profile.standalone ? 'Players will need this mod installed and launched separately.' : 'Other servers stay running.'}`;
+  document.querySelector('#confirm-title').textContent = target?.profileState?.active === selected ? 'UPDATE BOT SETTING?' : `START ${profile.title.toUpperCase()}?`;
+  document.querySelector('#confirm-text').textContent = `Start this mod on ${target?.title || selectedServer}. This restarts only that server and disconnects its current players. ${bots?.supported ? `Bots: ${enabled ? 'ON (6 total players)' : 'OFF'}. ` : ''}${profile.standalone ? 'Players will need this mod installed and launched separately.' : 'Other servers stay running.'}`;
   confirm.returnValue = '';
   confirm.showModal();
 });
@@ -592,7 +831,7 @@ confirm.addEventListener('close', async () => {
   const server = selectedServer;
   busy = true;
   updateSelection();
-  setNotice(`Deploying profile to ${state?.servers.find((item) => item.id === server)?.title || server}...`);
+  setNotice(`Starting selected mod on ${state?.servers.find((item) => item.id === server)?.title || server}...`);
   try {
     const bots = server === 'mod' ? state?.bots?.mod?.[selected] : state?.servers.find((item) => item.id === server)?.bots;
     const body = { server, profile: selected };
@@ -624,3 +863,5 @@ try {
   await refresh();
 } catch (error) { setNotice(error.message, true); }
 setInterval(refresh, 3000);
+refreshGameBots();
+setInterval(refreshGameBots, 7000);

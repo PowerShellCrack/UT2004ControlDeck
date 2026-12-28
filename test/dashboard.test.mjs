@@ -5,24 +5,25 @@ import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import { createDashboardServer } from '../controldeck/server.mjs';
-import { compatibleProfile, createCustomProfile, getProfile, modServerName, normalizeProfileTitle, profiles, readCustomProfiles, serverProfileState, servers } from '../controldeck/profiles.mjs';
+import { compatibleProfile, createCustomProfile, getProfile, modServerName, normalizeProfileTitle, profiles, readCustomProfiles, removeServerProfile, serverProfileState, servers } from '../controldeck/profiles.mjs';
 import { conflicts, getDefaultMutators, getOverride, parseMutators, supportedMutators, validateMutators } from '../controldeck/mutators.mjs';
 import { parsePlayers, parseStats } from '../controldeck/webadmin.mjs';
 import { clientDownloadUrl, mutatorGroups, presetMatches, profileGroups, renderClientInfo, renderMutatorCatalog, renderServerCard, requiresClient } from '../controldeck/public/server-card.mjs';
 import { defaultBranding, loadConfig } from '../controldeck/config.mjs';
-import { discoverMods, mergeDiscovery, taskInfo } from '../controldeck/discovery.mjs';
+import { discoverMods, inventoryProfiles, mergeDiscovery, taskInfo } from '../controldeck/discovery.mjs';
 import { botName, botSetting, botSupport } from '../controldeck/bots.mjs';
 import { stockCatalog, stockSupported, validateStock } from '../controldeck/stock.mjs';
+import { gameBotsPaths } from '../controldeck/gamebots.mjs';
 
-async function fixture(t, run, extraProfiles = []) {
+async function fixture(t, run, extraProfiles = [], gameBotLauncher) {
   const system = await fs.mkdtemp(path.join(os.tmpdir(), 'ut2004-dashboard-'));
   t.after(() => fs.rm(system, { recursive: true, force: true }));
   await fs.writeFile(path.join(system, 'Set-UT2004ModProfile.ps1'), '');
   await fs.writeFile(path.join(system, 'Set-UT2004Bots.ps1'), '');
   await fs.writeFile(path.join(system, 'Set-UT2004StockMode.ps1'), '');
   await fs.writeFile(path.join(system, 'Set-UT2004Mutators.ps1'), '');
-  const config = { host: '127.0.0.1', port: 8877, configPath: path.join(system, 'config.json'), setupComplete: true, systemDir: system, profileScript: 'Set-UT2004ModProfile.ps1', profileStateFile: 'UT2004-ModProfile.txt', modTaskLog: 'UT2004-Mod-task.log', modRestartMarker: 'UT2004-ModRestart.flag', modTask: 'UT2004 Mod Server', mutatorScript: 'Set-UT2004Mutators.ps1', branding: defaultBranding, servers: [...servers,{ id:'public',task:'UT2004 Public Server',title:'Public Stock',port:7783,query:7784,mod:'' }], profiles: [...profiles, ...extraProfiles] };
-  const server = createDashboardServer({ run, config });
+  const config = { host: '127.0.0.1', port: 8877, configPath: path.join(system, 'config.json'), setupComplete: true, systemDir: system, imageDir: path.join(system, 'images', 'maps'), profileScript: 'Set-UT2004ModProfile.ps1', profileStateFile: 'UT2004-ModProfile.txt', modTaskLog: 'UT2004-Mod-task.log', modRestartMarker: 'UT2004-ModRestart.flag', modTask: 'UT2004 Mod Server', mutatorScript: 'Set-UT2004Mutators.ps1', branding: defaultBranding, servers: [...servers,{ id:'public',task:'UT2004 Public Server',title:'Public Stock',port:7783,query:7784,mod:'' }], profiles: [...profiles, ...extraProfiles] };
+  const server = createDashboardServer({ run, config, gameBotLauncher });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((resolve) => server.close(resolve)));
@@ -97,6 +98,32 @@ test('custom profiles are named, deployable stock-client mutator mixes', async (
   assert.throws(() => createCustomProfile('Bad|Name', ids, []), /mod name/);
 });
 
+test('renaming a custom mod keeps its ID and mutators and advertises it on a stock host', async (t) => {
+  const calls = [];
+  const { system, base } = await fixture(t, async (command) => { calls.push(command); return JSON.stringify({ tasks: [], ports: [] }); });
+  const ids = ['UnrealGame.MutLowGrav'];
+  await fs.writeFile(path.join(system, 'Mutators.ucl'), `Mutator=(ClassName=${ids[0]},FallbackName="Low Gravity")`);
+  let response = await fetch(`${base}/api/custom-profiles`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ server: 'public', title: 'Last Patrol Mayhem', mutators: ids }) });
+  assert.equal(response.status, 200);
+  const profile = (await response.json()).profile;
+  await fs.writeFile(path.join(system, 'UT2004-ServerProfiles.json'), JSON.stringify({ public: { saved: [profile.id], active: profile.id } }));
+  response = await fetch(`${base}/api/custom-profiles/${profile.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Mayhem', server: 'public', restart: false }) });
+  assert.equal(response.status, 200);
+  const renamed = (await response.json()).profile;
+  assert.equal(renamed.id, profile.id);
+  assert.equal(renamed.title, 'Mayhem');
+  assert.deepEqual(renamed.mutators, ids);
+  assert.deepEqual((await readCustomProfiles(system)).map((item) => item.title), ['Mayhem']);
+  response = await fetch(`${base}/api/status`);
+  const status = await response.json();
+  assert.equal(status.servers.find((server) => server.id === 'public').advertisedName, 'Public Stock | Mayhem mod');
+  assert.equal(calls.length, 1);
+  response = await fetch(`${base}/api/custom-profiles/${profile.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Mayhem', server: 'public', restart: true }) });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).restarted, true);
+  assert.match(calls.at(-1), /UT2004 Public Server/);
+});
+
 test('server selection scopes saved mods and deploys stock mixes to the selected host', async (t) => {
   const calls = [];
   const { system, base } = await fixture(t, async (command) => { calls.push(command); return JSON.stringify({ tasks: [], ports: [] }); });
@@ -128,6 +155,30 @@ test('server selection scopes saved mods and deploys stock mixes to the selected
   status = await response.json();
   assert.deepEqual(status.servers.find((server) => server.id === 'public').profileState.saved, [custom.id]);
   assert.deepEqual(serverProfileState({ id: 'fragops', mod: 'FragOps' }, {}, profiles).saved, ['FragOps']);
+});
+
+test('removing a saved mod only affects that server and cannot remove a running or fixed mod', async (t) => {
+  const calls = [];
+  const { system, base } = await fixture(t, async (command) => { calls.push(command); return ''; });
+  await fs.writeFile(path.join(system, 'UT2004-ModProfile.txt'), 'Chaos');
+  let response = await fetch(`${base}/api/servers/mod/profiles/Chaos`, { method: 'DELETE' });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /running mod cannot be removed/);
+  response = await fetch(`${base}/api/servers/mod/profiles/UC2`, { method: 'DELETE', headers: { Origin: 'https://example.com' } });
+  assert.equal(response.status, 403);
+  response = await fetch(`${base}/api/servers/mod/profiles/UC2`, { method: 'DELETE' });
+  assert.equal(response.status, 200);
+  const state = JSON.parse(await fs.readFile(path.join(system, 'UT2004-ServerProfiles.json'), 'utf8'));
+  assert.equal(state.mod.saved.includes('UC2'), false);
+  assert.ok(state.mod.saved.includes('Chaos'));
+  assert.ok(serverProfileState({ id: 'mod', mod: '' }, state, profiles).available.includes('UC2'));
+  response = await fetch(`${base}/api/servers/mod/profiles/UC2`, { method: 'DELETE' });
+  assert.equal(response.status, 400);
+  response = await fetch(`${base}/api/servers/mod/profiles`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'UC2' }) });
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 0);
+  assert.throws(() => removeServerProfile({}, { id: 'fragops', mod: 'FragOps' }, 'FragOps', profiles), /running mod|fixed/);
+  assert.deepEqual(removeServerProfile({ private: { saved: ['UC2','Chaos'], active: 'Chaos' } }, { id: 'private', mod: '' }, 'UC2', profiles).private.saved, ['Chaos']);
 });
 
 test('Last Patrol converts to a stock host while FragOps remains a mod-client option on Mod', async (t) => {
@@ -479,6 +530,157 @@ test('mutator catalog parses UCL fields and detects incompatible weapon replacem
   assert.equal(catalog[0].group, 'Arena');
   assert.equal(validateMutators(['UC2Weapons.MutUC2Weapons','EliteWeapons2K4.MutEliteWeapons'], catalog)[0].group, 'Weapon replacement');
   assert.throws(() => validateMutators(['Missing.Mutator'], catalog), /Unknown/);
+  assert.throws(() => validateMutators([{ value: ['Missing.Mutator'] }], catalog), /Invalid mutator selection/);
+});
+
+test('Chaos Weapons are discoverable from the installed mod and conflict with InstaGib, not UC2', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ut2004-chaos-catalog-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const system = path.join(root, 'System');
+  await fs.mkdir(system);
+  await fs.mkdir(path.join(root, 'ChaosUT2', 'System'), { recursive: true });
+  await fs.writeFile(path.join(root, 'ChaosUT2', 'System', 'ChaosGames.u'), '');
+  await fs.writeFile(path.join(root, 'ChaosUT2', 'System', 'ChaosUT.u'), '');
+  await fs.writeFile(path.join(system, 'Stock.ucl'), 'Mutator=(ClassName=UC2Weapons.MutUC2Weapons,FallbackName="UC2")\nMutator=(ClassName=XGame.MutInstaGib,FallbackName="InstaGib")');
+  const { readCatalog } = await import('../controldeck/mutators.mjs');
+  const catalog = await readCatalog(system);
+  assert.equal(catalog.find((item) => item.id === 'ChaosGames.ChaosUT').name, 'Chaos Weapons (ChaosUT2: Evolution)');
+  assert.deepEqual(validateMutators(['ChaosGames.ChaosUT','UC2Weapons.MutUC2Weapons'], catalog), []);
+  assert.match(validateMutators(['ChaosGames.ChaosUT','XGame.MutInstaGib'], catalog)[0].group, /InstaGib replaces normal weapons/);
+  const html = renderMutatorCatalog(catalog, new Set(['UC2Weapons.MutUC2Weapons']), true, conflicts);
+  assert.doesNotMatch(html, /value="ChaosGames.ChaosUT"  disabled/);
+});
+
+test('All Weapons InstaGib keeps Chaos weapons and Life After Death variants are selectable separately', () => {
+  const catalog = parseMutators('Mutator=(ClassName=AWInstaGib.AWInstaGibMut,GroupName=AWInstaGib,FallbackName="All Weapons InstaGib")\nMutator=(ClassName=LAD.LADMut,GroupName=LADZOMBIE,FallbackName="Life After Death")\nMutator=(ClassName=LAD.LADZombieFestMut,GroupName=LADZOMBIE,FallbackName="Life After Death - Zombie Fest")\nMutator=(ClassName=ChaosGames.ChaosUT,FallbackName="Chaos Weapons")\nMutator=(ClassName=XGame.MutInstaGib,FallbackName="InstaGib")');
+  assert.equal(catalog.find((item) => item.id === 'LAD.LADMut').type, 'Life & death');
+  assert.deepEqual(validateMutators(['AWInstaGib.AWInstaGibMut','ChaosGames.ChaosUT'], catalog), []);
+  assert.match(validateMutators(['LAD.LADMut','LAD.LADZombieFestMut'], catalog)[0].group, /Life After Death variants/);
+  assert.match(validateMutators(['AWInstaGib.AWInstaGibMut','XGame.MutInstaGib'], catalog)[0].group, /InstaGib variants/);
+});
+
+test('Random Map and Full Ammo are grouped clearly and can join All Weapons InstaGib with Chaos', () => {
+  const catalog = parseMutators('Mutator=(ClassName=RandomMapMutator.MutRandomMap,GroupName=MapRandomizer,FallbackName="True Random Map")\nMutator=(ClassName=FullAmmo.MutFullAmmo,FallbackName="Full Ammo")\nMutator=(ClassName=AWInstaGib.AWInstaGibMut,FallbackName="All Weapons InstaGib")\nMutator=(ClassName=ChaosGames.ChaosUT,FallbackName="Chaos Weapons")');
+  assert.equal(catalog.find((item) => item.id === 'RandomMapMutator.MutRandomMap').type, 'Map rotation');
+  assert.equal(catalog.find((item) => item.id === 'FullAmmo.MutFullAmmo').type, 'Weapons');
+  assert.deepEqual(validateMutators(catalog.map((item) => item.id), catalog), []);
+});
+
+test('GameBots entries clearly identify external bot requirements', () => {
+  const catalog = parseMutators('Mutator=(ClassName=GameBots2004.BotPrizeMutator,FallbackName="BotPrize 2010",FallbackDesc="Changes for BotPrize")');
+  assert.equal(catalog[0].type, 'External bots');
+  assert.match(catalog[0].description, /separate GameBots server and Java bot/);
+  assert.equal(catalog[0].external, true);
+  assert.match(renderMutatorCatalog(catalog, new Set(), true), /disabled.*Use the External Bots panel/s);
+  assert.throws(() => validateMutators([catalog[0].id], catalog), /external bot system/);
+});
+
+test('external GameBots controls launch separate processes and never change a live server', async (t) => {
+  const calls = [];
+  const launched = [];
+  let data = { server: [], bot: [], tcp: [], udp: [] };
+  const { system, base } = await fixture(t, async (command) => {
+    calls.push(command);
+    if (command.includes('Stop-Process')) return '';
+    return JSON.stringify(data);
+  }, [], async (command, log) => { launched.push({ command, log }); });
+  const paths = gameBotsPaths(system);
+  assert.equal(path.dirname(paths.root), system);
+  for (const file of [paths.server, paths.bot, paths.ini, paths.package, paths.jar, paths.java]) {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, '');
+  }
+  let response = await fetch(`${base}/api/gamebots`);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).installed, { server: true, bot: true, java: true });
+  assert.match(calls.at(-1), /UT2004-GameBots/);
+  assert.match(calls.at(-1), /3000,3001,3002/);
+  assert.match(calls.at(-1), /7783,7784/);
+  response = await fetch(`${base}/api/gamebots`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'start', target: 'bot' }) });
+  assert.equal(response.status, 500);
+  assert.match((await response.json()).error, /wait for its game and bot ports/);
+  assert.equal(launched.length, 0);
+  response = await fetch(`${base}/api/gamebots`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://example.com' }, body: JSON.stringify({ action: 'start', target: 'server' }) });
+  assert.equal(response.status, 403);
+  response = await fetch(`${base}/api/gamebots`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'start', target: 'server' }) });
+  assert.equal(response.status, 200);
+  assert.deepEqual(launched, [{ command: paths.server, log: '' }]);
+  data = { server: 101, bot: [], tcp: [3000, 3001, 3002], udp: [7783, 7784] };
+  response = await fetch(`${base}/api/gamebots`);
+  assert.equal((await response.json()).ready, true);
+  response = await fetch(`${base}/api/gamebots`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'start', target: 'bot' }) });
+  assert.equal(response.status, 200);
+  assert.deepEqual(launched[1], { command: paths.bot, log: paths.log });
+  data.bot = 202;
+  response = await fetch(`${base}/api/gamebots`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'stop', target: 'server' }) });
+  assert.equal(response.status, 500);
+  assert.match((await response.json()).error, /Stop the Java bot/);
+  response = await fetch(`${base}/api/gamebots`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'stop', target: 'bot' }) });
+  assert.equal(response.status, 200);
+  assert.match(calls.at(-1), /Stop-Process -Id \$id/);
+  assert.match(calls.at(-1), /202/);
+  assert.equal(calls.some((command) => /Start-ScheduledTask|Set-UT2004/.test(command)), false);
+  response = await fetch(`${base}/api/gamebots`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'other', target: 'bot' }) });
+  assert.equal(response.status, 400);
+});
+
+test('external GameBots panel is distinct from stock mutators and reports missing installation', async (t) => {
+  const { base } = await fixture(t, async () => '');
+  let response = await fetch(`${base}/`);
+  const html = await response.text();
+  assert.match(html, /EXTERNAL BOTS \/ UT2 HUMAN-LIKE/);
+  assert.match(html, /id="gamebots-start-server"/);
+  assert.match(html, /id="gamebots-start-bot"/);
+  assert.match(html, /Marcus \/ Dom/);
+  response = await fetch(`${base}/api/gamebots`);
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.deepEqual(data.installed, { server: false, bot: false, java: false });
+  assert.equal(data.ready, false);
+});
+
+test('mutator overrides flatten legacy PowerShell arrays and support Ballistic Realism', async (t) => {
+  const ids = ['BallisticProV55.Mut_BallisticRealism','XGame.MutQuadJump'];
+  assert.deepEqual(getOverride({ mod: { Ballistic: { mutators: ids } } }, 'mod', 'Ballistic'), ids);
+  assert.deepEqual(getOverride({ mod: { Ballistic: ids } }, 'mod', 'Ballistic'), ids);
+  assert.deepEqual(getOverride({ fragops: { mutators: [{ value: ids, Count: ids.length }] } }, 'fragops'), ids);
+  assert.deepEqual(getOverride({ mod: { Ballistic: { mutators: [] } } }, 'mod', 'Ballistic'), []);
+  assert.equal(getOverride({}, 'mod', 'Ballistic'), undefined);
+  const calls = [];
+  const { system, base } = await fixture(t, async (command) => { calls.push(command); return ''; });
+  await fs.writeFile(path.join(system, 'BallisticProV55.ucl'), 'Mutator=(ClassName=BallisticProV55.Mut_BallisticRealism,FallbackName="Ballistic Weapons: Realism Style")\nMutator=(ClassName=XGame.MutQuadJump,FallbackName="QuadJump")');
+  await fs.writeFile(path.join(system, 'UT2004-Mutators.json'), JSON.stringify({ mod: { Ballistic: { mutators: [{ value: ids, Count: ids.length }] } } }));
+  let response = await fetch(`${base}/api/servers/mod/mutators?profile=Ballistic`);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).active, ids);
+  response = await fetch(`${base}/api/servers/mod/mutators`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profile: 'Ballistic', mutators: ids }) });
+  assert.equal(response.status, 200);
+  assert.match(calls[0], /BallisticProV55\.Mut_BallisticRealism/);
+});
+
+test('custom mod wizard exposes installed presets and explains save versus start', async (t) => {
+  const { system, base } = await fixture(t, async () => '');
+  await fs.writeFile(path.join(system, 'BallisticProV55.ucl'), 'Mutator=(ClassName=BallisticProV55.Mut_BallisticPro,FallbackName="Ballistic Pro")');
+  const response = await fetch(`${base}/api/servers/mod/mutators?profile=Stock&wizard=1`);
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.ok(data.presets.some((preset) => preset.id === 'ballistic'));
+  const html = await (await fetch(`${base}/`)).text();
+  assert.match(html, /CREATE CUSTOM MOD/);
+  assert.match(html, /1\. Name/);
+  assert.match(html, /2\. Mutators/);
+  assert.match(html, /3\. Review/);
+  assert.match(html, /SAVE ONLY/);
+  assert.match(html, /SAVE &amp; START/);
+  assert.match(html, /ADD AVAILABLE MOD/);
+  assert.match(html, /START SELECTED MOD/);
+  assert.match(html, /EDIT MUTATORS/);
+  assert.match(html, /REMOVE FROM SERVER/);
+  assert.match(html, /REMOVE FROM LIST/);
+  const js = await (await fetch(`${base}/dashboard.js`)).text();
+  assert.match(js, /openWizard\(\)/);
+  assert.match(js, /wizardStep = 1/);
+  assert.match(js, /Save &amp; Start|SAVE &amp; START|saveWizard\(true\)/);
 });
 
 test('preset matching is order independent and distinguishes empty selections', () => {
@@ -529,6 +731,27 @@ test('Bot Upgrade maps are grouped by game type and preferred without replacing 
   assert.deepEqual(validateStock('ctf', 'CTF-Face3', 10, modes), { mode: 'ctf', game: 'XGame.xCTFGame', map: 'CTF-Face3', minutes: 10 });
 });
 
+test('Halo Invasion is private-only and uses installed stock maps without BU variants', async (t) => {
+  const { system, base } = await fixture(t, async () => '');
+  await fs.mkdir(path.join(system, 'Maps'));
+  for (const map of ['DM-Rankin.ut2','DM-Rankin-BU.ut2','DM-MK2-LivingForest.ut2']) await fs.writeFile(path.join(system, 'Maps', map), '');
+  assert.equal((await stockCatalog(system, 'private')).some((mode) => mode.id === 'halo'), false);
+  await fs.writeFile(path.join(system, 'Haloscript.u'), '');
+  assert.equal((await stockCatalog(system, 'public')).some((mode) => mode.id === 'halo'), false);
+  const mode = (await stockCatalog(system, 'private')).find((item) => item.id === 'halo');
+  assert.equal(mode.title, 'Halo Invasion (Flood)');
+  assert.equal(mode.defaultMap, 'DM-Rankin');
+  assert.deepEqual(mode.maps, ['DM-MK2-LivingForest','DM-Rankin']);
+  assert.deepEqual(validateStock('halo', 'DM-Rankin', 10, [mode]), { mode: 'halo', game: 'Haloscript.HaloInvasion', map: 'DM-Rankin', minutes: 10 });
+  let response = await fetch(`${base}/api/servers/private/stock`);
+  assert.ok((await response.json()).modes.some((item) => item.id === 'halo'));
+  response = await fetch(`${base}/api/servers/public/stock`);
+  assert.equal((await response.json()).modes.some((item) => item.id === 'halo'), false);
+  response = await fetch(`${base}/api/servers/public/stock`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'halo', map: 'DM-Rankin', minutes: 10 }) });
+  assert.equal(response.status, 500);
+  assert.match((await response.json()).error, /stock game type/);
+});
+
 test('stock game API applies only to a selected stock server', async (t) => {
   const calls = [];
   const { system, base } = await fixture(t, async (command) => { calls.push(command); return ''; });
@@ -545,6 +768,30 @@ test('stock game API applies only to a selected stock server', async (t) => {
   assert.match(calls[0], /-TaskName 'UT2004 Private Server'/);
   response = await fetch(`${base}/api/servers/mod/stock`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'ctf', map: 'CTF-Face3', minutes: 10 }) });
   assert.equal(response.status, 400);
+});
+
+test('map previews import PNGs for installed maps and serve them safely', async (t) => {
+  const { system, base } = await fixture(t, async () => '');
+  await fs.mkdir(path.join(system, 'Maps'));
+  await fs.writeFile(path.join(system, 'Maps', 'DM-Rankin.ut2'), '');
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j3ioAAAAASUVORK5CYII=';
+  let response = await fetch(`${base}/api/maps/DM-Rankin/image`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: `data:image/png;base64,${png}` }) });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).image, '/images/maps/dm-rankin.png');
+  response = await fetch(`${base}/images/maps/dm-rankin.png`);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.equal((await response.arrayBuffer()).byteLength, Buffer.from(png, 'base64').length);
+  response = await fetch(`${base}/api/servers/private/stock`);
+  assert.equal((await response.json()).images['dm-rankin'], '/images/maps/dm-rankin.png');
+  response = await fetch(`${base}/api/maps/DM-Missing/image`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: `data:image/png;base64,${png}` }) });
+  assert.equal(response.status, 500);
+  assert.match((await response.json()).error, /installed stock map/);
+  response = await fetch(`${base}/api/maps/DM-Rankin/image`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: 'data:image/svg+xml;base64,PHN2Zz4=' }) });
+  assert.equal(response.status, 500);
+  assert.match((await response.json()).error, /PNG image/);
+  response = await fetch(`${base}/images/maps/../../config.json`);
+  assert.equal(response.status, 404);
 });
 
 test('Private stock game and bot changes use one restart and preserve the bot default', async (t) => {
@@ -672,6 +919,10 @@ test('FragOps server shims are not discovered as separate mods', async (t) => {
     await fs.writeFile(path.join(mod, 'UT2K4Mod.ini'), '[Mod]\nModTitle=FragOps');
   }
   assert.deepEqual((await discoverMods(root)).map((item) => item.id), ['FragOps']);
+  await fs.mkdir(path.join(root, 'System'));
+  await fs.writeFile(path.join(root, 'System', 'UCC.exe'), '');
+  const inventory = await inventoryProfiles(path.join(root, 'System'));
+  assert.equal(inventory.find((item) => item.id === 'FragOps').description, getProfile('FragOps').description);
 });
 
 test('discovery reads scheduled task INI ports and never exposes credentials', async (t) => {
